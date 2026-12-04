@@ -1,0 +1,242 @@
+package com.forest.android.assistant.core.flow
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 原生流程编辑器可添加的模块及其默认参数；字段与 Web 编辑器保持一致。 */
+object FlowModuleCatalog {
+
+    enum class Category(val label: String) {
+        COMMON("常用动作"),
+        CONTROL("流程控制"),
+        SCREEN("屏幕识别")
+    }
+
+    data class Definition(
+        val key: String,
+        val type: String,
+        val mode: String?,
+        val label: String,
+        val description: String,
+        val category: Category,
+        val container: Boolean = false
+    )
+
+    val all: List<Definition> = listOf(
+        Definition("click", "click", null, "点击", "按坐标点击屏幕", Category.COMMON),
+        Definition("swipe", "swipe", null, "滑动", "从起点滑到终点", Category.COMMON),
+        Definition("repeatClick", "repeatClick", null, "连续点击", "同一位置点击多次", Category.COMMON),
+        Definition("wait", "wait", null, "等待", "停留指定时间", Category.COMMON),
+        Definition("log", "log", null, "记录日志", "输出运行信息", Category.COMMON),
+
+        Definition("sequence", "sequence", null, "顺序组", "整组按序执行", Category.CONTROL, true),
+        Definition("repeat:count", "repeat", "count", "固定循环", "重复指定次数", Category.CONTROL, true),
+        Definition("repeat:while", "repeat", "while", "条件循环", "条件成立时执行", Category.CONTROL, true),
+        Definition("repeat:until", "repeat", "until", "直到满足", "满足条件后退出", Category.CONTROL, true),
+        Definition("repeat:forever", "repeat", "forever", "持续循环", "直到跳出或停止", Category.CONTROL, true),
+        Definition("condition", "condition", null, "条件分支", "如果 / 否则", Category.CONTROL, true),
+        Definition("anchor", "anchor", null, "锚点", "失败跳转的目标标记", Category.CONTROL),
+        Definition("onError", "onError", null, "异常兜底", "出错时执行兜底步骤", Category.CONTROL, true),
+        Definition("break", "break", null, "退出循环", "跳出最近一层循环", Category.CONTROL),
+        Definition("continue", "continue", null, "进入下一轮", "跳过本轮余下步骤", Category.CONTROL),
+        Definition("endRound", "endRound", null, "结束本轮", "完成当前整任务轮次", Category.CONTROL),
+        Definition("stop", "stop", null, "停止运行", "终止后续任务", Category.CONTROL),
+
+        Definition("image", "image", null, "找图", "匹配图片并返回位置", Category.SCREEN),
+        Definition("waitClick", "waitClick", null, "等图点击", "图片出现后点击", Category.SCREEN),
+        Definition("text", "text", null, "找字", "匹配文字并返回位置", Category.SCREEN),
+        Definition("waitCondition", "waitCondition", null, "等待条件成立", "条件满足后继续", Category.SCREEN),
+        Definition("waitImageAppear", "waitImageAppear", null, "等待图片出现", "图片出现后继续", Category.SCREEN),
+        Definition("waitImageGone", "waitImageGone", null, "等待图片消失", "图片消失后继续", Category.SCREEN),
+        Definition("multiImage", "multiImage", null, "多图匹配", "任一或全部命中", Category.SCREEN)
+    )
+
+    val byKey: Map<String, Definition> = all.associateBy { it.key }
+
+    fun categoryOf(type: String): Category = all.firstOrNull { it.type == type }?.category ?: Category.CONTROL
+
+    /** 按照 Web 编辑器的默认值创建节点，保证新节点可被编译器直接接受。 */
+    fun create(definition: Definition): JSONObject {
+        val props = JSONObject().put("failure", "stop")
+        val node = JSONObject()
+            .put("id", FlowDocument.newId())
+            .put("type", definition.type)
+            .put("title", definition.label)
+            .put("enabled", true)
+            .put("props", props)
+        when (definition.type) {
+            "click" -> props.put("x", 960).put("y", 540).put("duration", 50)
+            "swipe" -> props.put("x", 960).put("y", 800).put("endX", 960).put("endY", 300).put("duration", 300)
+            "repeatClick" -> props.put("x", 960).put("y", 540).put("count", 3)
+                .put("interval", 300).put("jitter", 0).put("duration", 50)
+            "wait" -> props.put("duration", 1000)
+            "log" -> props.put("text", "流程运行完成").put("level", "info")
+            "sequence" -> node.put("children", JSONArray())
+            "repeat" -> {
+                props.put("mode", definition.mode ?: "count").put("count", 5).put("interval", 300)
+                node.put("children", JSONArray())
+            }
+            "condition" -> {
+                props.put("conditionKind", "image").put("conditionValue", "")
+                    .put("combine", "single")
+                node.put("then", JSONArray())
+                node.put("else", JSONArray())
+            }
+            "image", "waitImageAppear", "waitImageGone" -> {
+                props.put("asset", "").put("threshold", 0.9)
+                    .put("timeout", if (definition.type == "image") 5000 else 10000)
+                    .put("poll", 300)
+                if (definition.type == "image") {
+                    props.put("onMatch", "recognize").put("onMiss", "continue").put("region", "")
+                } else {
+                    props.put("region", "").put("onTimeout", "stop")
+                }
+            }
+            "text" -> props.put("text", "").put("match", "contains")
+                .put("timeout", 5000).put("poll", 300)
+                .put("onMatch", "recognize").put("onMiss", "continue").put("region", "")
+            "waitCondition" -> {
+                props.put("conditionKind", "image").put("conditionValue", "")
+                    .put("combine", "single").put("timeout", 10000).put("poll", 300)
+                    .put("onTimeout", "stop")
+            }
+            "multiImage" -> {
+                props.put("images", JSONArray().put(JSONObject().put("asset", "").put("threshold", 0.9)))
+                    .put("matchMode", "any").put("timeout", 5000).put("poll", 300)
+                    .put("region", "").put("onMatch", "recognize").put("onMiss", "continue")
+            }
+            "waitClick" -> {
+                props.put("asset", "").put("threshold", 0.9).put("region", "")
+                    .put("timeout", 10000).put("poll", 300)
+                    .put("offsetX", 0).put("offsetY", 0).put("afterWait", 0)
+                    .put("stable", false).put("clickRetry", 2).put("retryGap", 300)
+                    .put("missLimit", 0).put("onMiss", "stop")
+            }
+            "anchor" -> props.put("name", "锚点1")
+            "onError" -> {
+                props.put("mode", "stop").put("retries", 1).put("delay", 1000)
+                node.put("children", JSONArray())
+            }
+        }
+        return node
+    }
+
+    /** 兼容 Web 的 props 嵌套和旧数据的根字段。 */
+    fun properties(node: JSONObject): JSONObject {
+        val props = node.optJSONObject("props") ?: return node
+        return JSONObject(props.toString()).apply {
+            node.keys().forEach { key ->
+                if (key != "props") put(key, node.get(key))
+            }
+        }
+    }
+
+    /** 返回可直接修改的 props；旧数据没有 props 时创建，并保留原有根字段。 */
+    fun editableProps(node: JSONObject): JSONObject =
+        node.optJSONObject("props") ?: JSONObject().also { node.put("props", it) }
+
+    /** 写入属性；旧流程把字段放在根节点时同步镜像，避免根字段继续覆盖新值。 */
+    fun putProperty(node: JSONObject, key: String, value: Any) {
+        editableProps(node).put(key, value)
+        if (node.has(key)) node.put(key, value)
+    }
+
+    fun displayName(node: JSONObject): String {
+        val type = node.optString("type")
+        val props = properties(node)
+        return when (type) {
+            "switchCase" -> "命中分支 - " + imageLabel(props.optString("asset"))
+            "anchor" -> "锚点 - " + props.optString("name").ifBlank { "未命名" }
+            "onError" -> "异常兜底 - " + if (props.optString("mode", "stop") == "restart") "出错后重跑" else "出错后停止"
+            "repeat" -> {
+                val key = when (props.optString("mode", "count")) {
+                    "while" -> "repeat:while"
+                    "until" -> "repeat:until"
+                    "forever" -> "repeat:forever"
+                    else -> "repeat:count"
+                }
+                byKey[key]?.label ?: "循环"
+            }
+            else -> byKey.values.firstOrNull { it.type == type }?.label ?: type
+        }
+    }
+
+    fun summary(node: JSONObject): String {
+        val type = node.optString("type")
+        val props = properties(node)
+        val children = node.optJSONArray("children")?.length() ?: 0
+        return when (type) {
+            "sequence" -> "$children 个直接子步骤 · 按序执行"
+            "repeat" -> when (props.optString("mode", "count")) {
+                "count" -> "固定 ${props.optInt("count", 5)} 次 · 轮间隔 ${props.optInt("interval", 0)} ms"
+                "while" -> "条件成立时执行 · ${props.optInt("interval", 0)} ms 轮间隔"
+                "until" -> "满足条件后退出 · ${props.optInt("interval", 0)} ms 轮间隔"
+                else -> "持续循环 · 直到跳出或手动停止"
+            }
+            "click" -> "X ${props.optInt("x", 0)} · Y ${props.optInt("y", 0)} · 按下 ${props.optInt("duration", 50)} ms"
+            "swipe" -> "(${props.optInt("x", 0)}, ${props.optInt("y", 0)}) → (${props.optInt("endX", 0)}, ${props.optInt("endY", 0)})"
+            "wait" -> "${props.optInt("duration", 1000)} ms"
+            "log" -> props.optString("text").ifBlank { "输出运行信息" }
+            "condition" -> conditionSummary(props)
+            "waitCondition" -> conditionSummary(props) + " · 超时 ${props.optInt("timeout", 10000)} ms"
+            "image" -> imageLabel(props.optString("asset")) + " · " +
+                if (props.optString("onMatch", "recognize") == "click") "命中后点击" else "仅识别"
+            "text" -> "查找「${props.optString("text").ifBlank { "未填写" }}」 · " +
+                if (props.optString("onMatch", "recognize") == "click") "命中后点击" else "仅识别"
+            "waitImageAppear" -> imageLabel(props.optString("asset")) + " · 出现后继续"
+            "waitImageGone" -> imageLabel(props.optString("asset")) + " · 消失后继续"
+            "multiImage" -> {
+                val count = props.optJSONArray("images")?.length() ?: 0
+                "$count 张图片 · " + if (props.optString("matchMode", "any") == "all") "全部存在" else "任一命中"
+            }
+            "waitClick" -> imageLabel(props.optString("asset")) + " · 最长 ${props.optInt("timeout", 10000)} ms" +
+                if (props.optBoolean("stable", false)) " · 点击后等稳定" else ""
+            "repeatClick" -> "连点 ${props.optInt("count", 3)} 次 · X ${props.optInt("x", 0)} / Y ${props.optInt("y", 0)}"
+            "anchor" -> "跳转目标：${props.optString("name").ifBlank { "未命名" }}"
+            "onError" -> if (props.optString("mode", "stop") == "restart")
+                "出错时执行 $children 个步骤后重跑 ${props.optInt("retries", 1)} 次"
+            else "出错时执行 $children 个步骤后停止"
+            "stop" -> "停止当前任务与剩余队列"
+            "continue" -> "跳过本轮余下步骤"
+            "break" -> "退出最近一层循环"
+            "endRound" -> "完成当前整任务轮次"
+            // 暂缓模块沿用 Web 摘要，保证只读查看时仍能辨认。
+            "waitStable" -> "画面稳定 · 最长 ${props.optInt("timeout", 10000)} ms"
+            "imageSwitch" -> "${node.optJSONArray("children")?.length() ?: 0} 个命中分支 · 超时 ${props.optInt("timeout", 5000)} ms"
+            "dialogClear" -> "${props.optJSONArray("images")?.length() ?: 0} 张弹窗图片 · 连续 ${props.optInt("emptyRounds", 3)} 轮无命中结束"
+            "waitEvent" -> when (props.optString("mode", "duration")) {
+                "imageAppear" -> imageLabel(props.optString("asset")) + " · 出现后继续"
+                "imageGone" -> imageLabel(props.optString("asset")) + " · 消失后继续"
+                "forever" -> "一直等待到停止"
+                else -> "等待 ${props.optInt("duration", 60000)} ms"
+            }
+            "switchCase" -> imageLabel(props.optString("asset"))
+            else -> "App 暂不支持此模块"
+        }
+    }
+
+    /** 原生编辑器当前完整支持的参数模块。 */
+    fun supported(type: String): Boolean = type in setOf(
+        "click", "swipe", "wait", "log", "repeatClick", "sequence", "repeat", "condition",
+        "break", "continue", "endRound", "stop", "anchor", "onError",
+        "image", "text", "waitCondition", "waitImageAppear", "waitImageGone", "waitClick", "multiImage"
+    )
+
+    fun conditionSummary(props: JSONObject): String {
+        val first = when (props.optString("conditionKind", "image")) {
+            "text" -> "文字「${props.optString("conditionValue").ifBlank { "未填写" }}」"
+            else -> "图片「${imageLabel(props.optString("conditionValue"))}」"
+        }
+        return when (props.optString("combine", "single")) {
+            "not" -> "不满足 $first"
+            "all" -> "$first 且第二项条件"
+            "any" -> "$first 或第二项条件"
+            else -> first
+        }
+    }
+
+    private fun imageLabel(raw: String): String {
+        val name = raw.replace('\\', '/').removePrefix("images/")
+        return name.ifBlank { "未选择图片" }
+    }
+}

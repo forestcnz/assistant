@@ -19,7 +19,7 @@ object TaskManager {
     enum class Scaffold(val label: String, val desc: String) {
         /** 空白：最小可运行骨架 */
         BLANK("空白", "最小骨架：等待无障碍 + 一次坐标点击"),
-        VISUAL("可视化脚本", "拖拽步骤，编排顺序、循环与条件"),
+        VISUAL("可视化流程", "用步骤树编排点击、找图和条件"),
         /** 签到模板：打开目标应用 → 等按钮 → 点击 → 校验 */
         SIGN_IN("签到模板", "打开目标应用→等按钮→点击→校验（含 designSize）"),
         /** 找图演示：截屏 → 保存/读取模板 → 找图点击 */

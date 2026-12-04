@@ -67,6 +67,11 @@
             android:name=".ScriptEditorActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <!-- 原生流程编辑器：步骤大纲、参数与素材 -->
+        <activity
+            android:name=".FlowEditorActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <!-- 无障碍服务：仅用于手势派发（坐标点击/滑动/手势），不做控件解析 -->
         <service
             android:name=".core.gesture.ScriptAccessibilityService"

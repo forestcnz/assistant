@@ -17,6 +17,10 @@ object FlowCompiler {
 
     fun isVisual(context: Context, taskName: String): Boolean = sourceFile(context, taskName).isFile
 
+    /** 读取流程源文件的修改时间，用于 App 与 Web 并发编辑时的冲突提示。 */
+    fun sourceModified(context: Context, taskName: String): Long =
+        sourceFile(context, taskName).lastModified()
+
     /** 保存原生 task.js 后，流程任务正式转换为普通脚本任务。 */
     @Synchronized
     fun convertToScript(context: Context, taskName: String) {
@@ -34,11 +38,18 @@ object FlowCompiler {
         .toString(2)
 
     @Synchronized
-    fun save(context: Context, taskName: String, source: String) {
+    fun save(context: Context, taskName: String, source: String, expectedModified: Long? = null) {
         val document = JSONObject(source)
         val script = compile(document)
         val directory = TaskManager.taskDir(context, taskName)
         require(File(directory, "task.js").isFile) { "任务不存在" }
+        check(sourceFile(context, taskName).isFile) { "任务已转为脚本任务，无法保存流程" }
+        // 打开编辑器时的修改时间与保存前不一致，说明 Web 或其他入口已经改过流程。
+        if (expectedModified != null) {
+            check(sourceFile(context, taskName).lastModified() == expectedModified) {
+                "流程已在其他编辑器中修改，请重新打开后再保存"
+            }
+        }
         check(!com.forest.android.assistant.core.engine.ScriptRunner.state.value.running) { "请先停止运行" }
         writeAtomic(File(directory, "flow.json"), document.toString(2) + "\n")
         writeAtomic(File(directory, "task.js"), script)

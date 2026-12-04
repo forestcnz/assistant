@@ -1,0 +1,147 @@
+package com.forest.android.assistant.core.flow
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FlowDocumentTest {
+
+    private fun node(id: String, type: String, props: JSONObject = JSONObject()): JSONObject =
+        JSONObject().put("id", id).put("type", type).put("title", type).put("enabled", true).put("props", props)
+
+    private fun document(vararg nodes: JSONObject): String =
+        JSONObject().put("schemaVersion", 1).put("nodes", JSONArray(nodes.toList())).toString(2)
+
+    @Test
+    fun roundTripPreservesUnknownNodesAndFields() {
+        val source = JSONObject()
+            .put("schemaVersion", 1)
+            .put("globalCount", 3)
+            .put("futureDocumentField", "keep-me")
+            .put("nodes", JSONArray().put(
+                JSONObject().put("id", "future1").put("type", "futureModule")
+                    .put("title", "未来模块").put("enabled", true)
+                    .put("props", JSONObject().put("unknownProp", 42).put("nested", JSONObject().put("a", "b")))
+            ))
+        val document = FlowDocument.parse(source.toString())
+        document.setTitle("future1", "改名后")
+
+        val reparsed = JSONObject(document.serialize())
+        assertEquals("keep-me", reparsed.getString("futureDocumentField"))
+        assertEquals(3, reparsed.getInt("globalCount"))
+        val node = reparsed.getJSONArray("nodes").getJSONObject(0)
+        assertEquals("futureModule", node.getString("type"))
+        assertEquals("改名后", node.getString("title"))
+        assertEquals(42, node.getJSONObject("props").getInt("unknownProp"))
+        assertEquals("b", node.getJSONObject("props").getJSONObject("nested").getString("a"))
+    }
+
+    @Test
+    fun insertsMovesAndRemovesNodes() {
+        val document = FlowDocument.parse(document())
+        val first = node("click1", "click", JSONObject().put("x", 1).put("y", 2))
+        val second = node("wait1", "wait", JSONObject().put("duration", 100))
+        document.insert(null, "children", 0, first)
+        document.insert(null, "children", 1, second)
+
+        assertTrue(document.move("wait1", -1))
+        assertEquals("wait1", document.nodes.getJSONObject(0).getString("id"))
+        assertTrue(document.move("wait1", 1))
+        assertEquals("wait1", document.nodes.getJSONObject(1).getString("id"))
+
+        val removed = document.remove("click1")
+        assertNotNull(removed)
+        assertEquals(1, document.nodes.length())
+        assertEquals(1, document.stepCount())
+    }
+
+    @Test
+    fun supportsMovingIntoContainersButRejectsOwnDescendant() {
+        val document = FlowDocument.parse(JSONObject()
+            .put("schemaVersion", 1)
+            .put("nodes", JSONArray().put(
+                JSONObject().put("id", "seq").put("type", "sequence").put("title", "组")
+                    .put("children", JSONArray().put(node("child", "log")))
+            ))
+            .toString())
+        val moved = node("click1", "click")
+        document.insert(null, "children", 1, moved)
+
+        assertTrue(document.moveTo("click1", "seq", "children", 1))
+        assertEquals(2, document.find("seq")!!.node.getJSONArray("children").length())
+        assertEquals(1, document.nodes.length())
+
+        assertFalse(document.moveTo("seq", "seq", "children", 0))
+        // 子节点也不能作为父容器接受自己的祖先。
+        assertFalse(document.moveTo("seq", "child", "children", 0))
+        assertTrue(document.find("child") != null)
+    }
+
+    @Test
+    fun duplicateRegeneratesIdsForWholeSubtree() {
+        val document = FlowDocument.parse(document(
+            JSONObject().put("id", "repeat1").put("type", "repeat")
+                .put("props", JSONObject().put("mode", "count").put("count", 2))
+                .put("children", JSONArray().put(node("child1", "wait")))
+        ))
+        val copy = document.duplicate("repeat1")
+        assertNotNull(copy)
+        val copied = copy!!.node
+        assertNotEquals("repeat1", copied.getString("id"))
+        assertNotEquals("child1", copied.getJSONArray("children").getJSONObject(0).getString("id"))
+        assertEquals(2, document.nodes.length())
+        assertEquals(1, document.find("repeat1")!!.node.getJSONArray("children").length())
+        assertEquals(1, copied.getJSONArray("children").length())
+    }
+
+    @Test
+    fun collectsImageNamesAcrossSupportedAndUnsupportedModules() {
+        val images = JSONArray()
+            .put(JSONObject().put("asset", "a.png"))
+            .put(JSONObject().put("asset", "images/b.png"))
+        val document = FlowDocument.parse(document(
+            node("img", "image", JSONObject().put("asset", "images/one.png")),
+            node("multi", "multiImage", JSONObject().put("images", images)),
+            node("cond", "condition", JSONObject()
+                .put("conditionKind", "image").put("conditionValue", "two.png")
+                .put("combine", "all").put("secondKind", "image").put("secondValue", "images/three.png")),
+            node("future", "futureModule", JSONObject().put("asset", "ignored.png"))
+        ))
+
+        assertEquals(setOf("one.png", "a.png", "b.png", "two.png", "three.png"), document.imageNames())
+    }
+
+    @Test
+    fun enforcesInsertRulesForSpecialAndLoopModules() {
+        val document = FlowDocument.parse(document(
+            JSONObject().put("id", "loop").put("type", "repeat")
+                .put("props", JSONObject().put("mode", "count").put("count", 2))
+                .put("children", JSONArray())
+        ))
+        assertTrue(document.canInsert("anchor", null, "children"))
+        assertFalse(document.canInsert("anchor", "loop", "children"))
+        assertFalse(document.canInsert("break", null, "children"))
+        assertTrue(document.canInsert("break", "loop", "children"))
+        assertTrue(document.canInsert("onError", null, "children"))
+
+        document.insert(null, "children", 0, node("err", "onError"))
+        assertFalse(document.canInsert("onError", null, "children"))
+    }
+
+    @Test
+    fun editedDocumentStillCompiles() {
+        val document = FlowDocument.parse(document())
+        val click = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("click"))
+        val repeat = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("repeat:count"))
+        document.insert(null, "children", 0, repeat)
+        document.insert(repeat.getString("id"), "children", 0, click)
+        assertEquals(2, document.stepCount())
+        document.validate()
+        assertTrue(FlowCompiler.compile(document.json).contains("click(960, 540, 50)"))
+    }
+}

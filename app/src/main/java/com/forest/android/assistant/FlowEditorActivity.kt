@@ -1,0 +1,1057 @@
+package com.forest.android.assistant
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
+import com.forest.android.assistant.core.engine.ScriptRunner
+import com.forest.android.assistant.core.flow.FlowCompiler
+import com.forest.android.assistant.core.flow.FlowDocument
+import com.forest.android.assistant.core.flow.FlowModuleCatalog
+import com.forest.android.assistant.core.task.TaskManager
+import com.forest.android.assistant.ui.ActionSheet
+import com.forest.android.assistant.ui.AppBackButton
+import com.forest.android.assistant.ui.AppIcon
+import com.forest.android.assistant.ui.AppPalette
+import com.forest.android.assistant.ui.AppSheetDragHandle
+import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
+import com.forest.android.assistant.ui.AssetThumbnail
+import com.forest.android.assistant.ui.ConfirmActionSheet
+import com.forest.android.assistant.ui.DesignField
+import com.forest.android.assistant.ui.DesignRow
+import com.forest.android.assistant.ui.EmptyState
+import com.forest.android.assistant.ui.InfoNotice
+import com.forest.android.assistant.ui.ScriptTheme
+import com.forest.android.assistant.ui.SecondaryAction
+import com.forest.android.assistant.ui.SectionCard
+import com.forest.android.assistant.ui.StatusBadge
+import com.forest.android.assistant.ui.AppToast as Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 原生流程编辑器的插入目标；index 使用大纲生成时的数组长度，插入时会再次夹取。 */
+internal data class FlowInsertTarget(
+    val parentId: String?,
+    val slot: String,
+    val index: Int,
+    val label: String
+)
+
+/** 图片选择目标：普通 asset 字段，或多图匹配中的某一项。 */
+internal data class FlowImageTarget(
+    val nodeId: String,
+    val field: String,
+    val imageIndex: Int = -1,
+    val label: String = "选择图片素材"
+)
+
+/** 旋转屏幕后保留未保存的流程和当前展开的页面。 */
+internal class FlowEditorDraft : ViewModel() {
+    var taskName by mutableStateOf("")
+    var document by mutableStateOf<FlowDocument?>(null)
+    var sourceModified by mutableStateOf(0L)
+    var dirty by mutableStateOf(false)
+    var version by mutableStateOf(0)
+    var loading by mutableStateOf(true)
+    var loaded by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var saving by mutableStateOf(false)
+    var assets by mutableStateOf(emptyList<TaskManager.ImageInfo>())
+    var editingId by mutableStateOf<String?>(null)
+    var insertTarget by mutableStateOf<FlowInsertTarget?>(null)
+    var imageTarget by mutableStateOf<FlowImageTarget?>(null)
+    var pendingImageTarget by mutableStateOf<FlowImageTarget?>(null)
+    var actionId by mutableStateOf<String?>(null)
+    var moveId by mutableStateOf<String?>(null)
+    var deleteId by mutableStateOf<String?>(null)
+    var showLeaveDialog by mutableStateOf(false)
+    var libraryCategory by mutableStateOf(FlowModuleCatalog.Category.COMMON)
+    var importing by mutableStateOf(false)
+}
+
+/**
+ * 原生流程编辑页：用编号、缩进和容器标签表达执行顺序。
+ * 保存仍走 FlowCompiler.save，保证 flow.json / task.js 与 Web 完全兼容。
+ */
+class FlowEditorActivity : ComponentActivity() {
+
+    internal val draft by lazy { ViewModelProvider(this)[FlowEditorDraft::class.java] }
+    internal val taskName: String by lazy { intent.getStringExtra(EXTRA_TASK).orEmpty() }
+
+    private val importImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        importPickedImage(uri)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (draft.taskName.isBlank()) draft.taskName = taskName
+        setContent {
+            ScriptTheme {
+                FlowEditorScreen()
+            }
+        }
+        if (!draft.loaded && draft.error == null) lifecycleScope.launch { loadDocument() }
+    }
+
+    private suspend fun loadDocument() {
+        draft.loading = true
+        draft.error = null
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = FlowCompiler.sourceFile(this@FlowEditorActivity, taskName)
+                check(file.isFile) { "这个任务不是流程任务，可能已转为普通脚本。" }
+                val document = FlowDocument.parse(file.readText())
+                document to file.lastModified()
+            }
+        }
+        result.onSuccess { (document, modified) ->
+            draft.document = document
+            draft.sourceModified = modified
+            draft.loaded = true
+            draft.loading = false
+            refreshAssets()
+        }.onFailure {
+            draft.error = it.message ?: "读取流程失败"
+            draft.loading = false
+        }
+    }
+
+    internal suspend fun refreshAssets() {
+        val list = withContext(Dispatchers.IO) { TaskManager.imageInfos(this@FlowEditorActivity, taskName) }
+        draft.assets = list
+    }
+
+    /** 所有结构修改都经过这里；运行期间只允许查看。 */
+    internal fun mutate(block: (FlowDocument) -> Unit): Boolean {
+        if (ScriptRunner.state.value.running) {
+            toast("请先停止运行")
+            return false
+        }
+        val document = draft.document ?: return false
+        block(document)
+        draft.dirty = true
+        draft.version++
+        return true
+    }
+
+    internal fun save() {
+        val document = draft.document ?: return
+        if (draft.saving) return
+        if (!draft.dirty) {
+            toast("没有需要保存的修改")
+            return
+        }
+        if (ScriptRunner.state.value.running) {
+            toast("请先停止运行")
+            return
+        }
+        draft.saving = true
+        val source = document.serialize()
+        val expected = draft.sourceModified
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    FlowCompiler.save(this@FlowEditorActivity, taskName, source, expected)
+                    FlowCompiler.sourceModified(this@FlowEditorActivity, taskName)
+                }
+            }
+            draft.saving = false
+            result.onSuccess { modified ->
+                draft.sourceModified = modified
+                draft.dirty = false
+                toast("已保存流程")
+            }.onFailure {
+                val message = it.message.orEmpty()
+                toast(
+                    if (message.startsWith("未知模块：")) {
+                        "包含 App 暂不支持的模块「${message.removePrefix("未知模块：")}」，请前往 Web 编辑器修改后再保存"
+                    } else message.ifBlank { "保存失败" },
+                    long = true
+                )
+            }
+        }
+    }
+
+    private fun importPickedImage(uri: Uri) {
+        val target = draft.pendingImageTarget ?: draft.imageTarget
+        draft.importing = true
+        lifecycleScope.launch {
+            val file = withContext(Dispatchers.IO) { TaskManager.importImage(this@FlowEditorActivity, taskName, uri) }
+            refreshAssets()
+            draft.importing = false
+            if (file == null) {
+                toast("导入图片失败", long = true)
+            } else {
+                if (target != null) setImage(target, file.name)
+                draft.imageTarget = null
+                draft.pendingImageTarget = null
+                toast("已导入 ${file.name}")
+            }
+        }
+    }
+
+    internal fun setImage(target: FlowImageTarget, name: String) {
+        mutate { document ->
+            val node = document.find(target.nodeId)?.node ?: return@mutate
+            val props = FlowModuleCatalog.editableProps(node)
+            if (target.imageIndex >= 0) {
+                val images = props.optJSONArray("images") ?: JSONArray().also { props.put("images", it) }
+                while (images.length() <= target.imageIndex) images.put(JSONObject())
+                images.getJSONObject(target.imageIndex).put("asset", name)
+            } else {
+                FlowModuleCatalog.putProperty(node, target.field, name)
+            }
+        }
+    }
+
+    internal fun openImagePicker(target: FlowImageTarget) {
+        if (ScriptRunner.state.value.running) {
+            toast("请先停止运行")
+            return
+        }
+        draft.imageTarget = target
+        lifecycleScope.launch { refreshAssets() }
+    }
+
+    internal fun imageValue(target: FlowImageTarget): String {
+        val node = draft.document?.find(target.nodeId)?.node ?: return ""
+        val props = FlowModuleCatalog.properties(node)
+        return if (target.imageIndex >= 0) {
+            props.optJSONArray("images")?.optJSONObject(target.imageIndex)?.optString("asset").orEmpty()
+        } else props.optString(target.field)
+    }
+
+    internal fun launchImageImport() {
+        draft.pendingImageTarget = draft.imageTarget
+        importImageLauncher.launch("image/*")
+    }
+
+    private fun requestFinish() {
+        if (draft.saving) return
+        if (draft.dirty) draft.showLeaveDialog = true else finish()
+    }
+
+    internal fun toast(message: String, long: Boolean = false) {
+        Toast.makeText(this, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun FlowEditorScreen() {
+        val runState by ScriptRunner.state.collectAsState()
+        val running = runState.running
+        val editingId = draft.editingId
+        if (editingId != null) {
+            FlowParamsScreen()
+            return
+        }
+        BackHandler { requestFinish() }
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            titleContentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        navigationIcon = {
+                            AppBackButton(onClick = { requestFinish() }, modifier = Modifier.padding(start = 8.dp))
+                        },
+                        title = {
+                            Column(Modifier.padding(start = 8.dp)) {
+                                Text("流程编辑", fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "$taskName · " + when {
+                                        running -> "运行中 · 只读"
+                                        draft.dirty -> "有未保存修改"
+                                        else -> "已保存"
+                                    },
+                                    fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        actions = {
+                            val canSave = !running && !draft.saving
+                            Surface(
+                                color = if (canSave) Color(AppPalette.PRIMARY) else Color(AppPalette.SURFACE_CONTAINER),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.padding(end = 14.dp).height(32.dp)
+                            ) {
+                                Box(
+                                    Modifier.clickable(enabled = canSave) { save() }
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (draft.saving) "保存中…" else "保存",
+                                        fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                                        color = if (canSave) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                val document = draft.document
+                if (document != null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("${document.stepCount()} 个步骤 · ${document.containerCount()} 个容器",
+                            fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        StatusBadge(if (running) "运行中" else "未运行", warning = running)
+                    }
+                }
+                if (running) {
+                    Box(Modifier.padding(horizontal = 18.dp)) {
+                        InfoNotice("任务正在运行。为避免运行中的脚本与流程不一致，当前只能查看；停止后可继续编辑。",
+                            warning = true, compact = true)
+                    }
+                }
+                when {
+                    draft.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Color(AppPalette.PRIMARY))
+                    }
+                    draft.error != null -> FlowLoadError(draft.error.orEmpty())
+                    else -> {
+                        val rows = remember(draft.version, draft.document) {
+                            draft.document?.let { outlineRows(it) }.orEmpty()
+                        }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 15.dp, end = 15.dp, top = 4.dp, bottom = 28.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (rows.size <= 1) {
+                                item("empty") {
+                                    EmptyState(
+                                        title = "流程还是空的",
+                                        description = "从添加步骤开始，把点击、找图和条件按顺序排好。",
+                                        icon = R.drawable.ic_flow,
+                                        action = "添加第一个步骤",
+                                        onClick = {
+                                            draft.insertTarget = FlowInsertTarget(null, "children", 0, "主流程末尾")
+                                        }
+                                    )
+                                }
+                            } else {
+                                items(rows, key = { it.key }) { row ->
+                                    when (row) {
+                                        is OutlineRow.Step -> FlowStepRow(row.flat, running, documentAvailable = true)
+                                        is OutlineRow.Branch -> FlowBranchLabel(row.label, row.depth)
+                                        is OutlineRow.Insert -> FlowInsertRow(row.target, row.depth, running)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        draft.insertTarget?.let { target -> ModuleLibrarySheet(target, running) }
+        draft.actionId?.let { id -> NodeActionSheet(id, running) }
+        draft.moveId?.let { id -> MoveNodeSheet(id, running) }
+        draft.deleteId?.let { id -> DeleteNodeDialog(id, running) }
+        draft.imageTarget?.let { target -> ImagePickerSheet(target, running) }
+        if (draft.showLeaveDialog) {
+            ConfirmActionSheet(
+                title = "还有未保存的修改",
+                message = "离开后，本次对流程的修改将不会保存。",
+                confirmLabel = "放弃修改并离开",
+                onDismiss = { draft.showLeaveDialog = false },
+                danger = true,
+                cancelLabel = "继续编辑",
+                onConfirm = {
+                    draft.showLeaveDialog = false
+                    draft.dirty = false
+                    finish()
+                }
+            )
+        }
+    }
+
+    @Composable
+    private fun FlowLoadError(message: String) {
+        Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            IconTileLocal(R.drawable.ic_flow, warning = true)
+            Text("无法打开流程", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 16.dp))
+            Text(message, fontSize = 12.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp, bottom = 18.dp))
+            SecondaryAction("返回任务详情") { finish() }
+        }
+    }
+
+    @Composable
+    private fun FlowStepRow(flat: FlowDocument.FlatNode, running: Boolean, documentAvailable: Boolean) {
+        val node = flat.node
+        val id = node.optString("id")
+        val type = node.optString("type")
+        val enabled = node.optBoolean("enabled", true)
+        val container = type in setOf("sequence", "repeat", "condition", "onError", "imageSwitch")
+        val supported = FlowModuleCatalog.supported(type) || type == "switchCase"
+        val title = stepTitle(node)
+        val summary = FlowModuleCatalog.summary(node)
+        val guideColor = Color(AppPalette.OUTLINE_VARIANT)
+        Row(
+            Modifier.fillMaxWidth()
+                .drawBehind {
+                    // 子步骤左侧的虚线引导线，对应设计稿的容器缩进。
+                    if (flat.depth > 0) {
+                        val x = (flat.depth * 14).dp.toPx() + 2.dp.toPx()
+                        drawLine(
+                            guideColor, Offset(x, 0f), Offset(x, size.height),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                        )
+                    }
+                }
+                .padding(start = (flat.depth * 14).dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 顶层显示序号，子步骤显示缩进圆点。
+            Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                if (flat.depth == 0) {
+                    Box(Modifier.size(17.dp).background(Color(AppPalette.SURFACE_CONTAINER), CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Text("${flat.number}", fontSize = 7.5.sp, fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    Box(Modifier.size(5.dp).background(Color(AppPalette.OUTLINE), CircleShape))
+                }
+            }
+            Surface(
+                modifier = Modifier.weight(1f).clickable { draft.editingId = id },
+                color = if (container) Color(AppPalette.SURFACE_CONTAINER_LOW) else MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(Modifier.padding(horizontal = 7.dp, vertical = 5.dp).alpha(if (enabled) 1f else .5f),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    FlowIconTile(type, warning = !supported)
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(title, fontSize = 10.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            if (!supported) {
+                                Text("只读", fontSize = 7.5.sp, color = Color(AppPalette.TERTIARY),
+                                    modifier = Modifier.padding(start = 5.dp)
+                                        .background(Color(AppPalette.TERTIARY_CONTAINER), RoundedCornerShape(50))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp))
+                            }
+                        }
+                        Text(summary, fontSize = 8.sp, lineHeight = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                    }
+                    FlowSwitch(checked = enabled, enabled = !running) { value ->
+                        mutate { document -> document.setEnabled(id, value) }
+                    }
+                    Box(
+                        Modifier.size(27.dp).clip(RoundedCornerShape(8.dp))
+                            .clickable { draft.actionId = id },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AppIcon(R.drawable.ic_more, "步骤操作", Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun FlowBranchLabel(label: String, depth: Int) {
+        Row(Modifier.fillMaxWidth().padding(start = (depth * 14 + 26).dp, top = 1.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(10.dp).height(1.dp).background(Color(AppPalette.OUTLINE_VARIANT)))
+            Text(label, fontSize = 8.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold,
+                letterSpacing = .8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 5.dp))
+        }
+    }
+
+    @Composable
+    private fun FlowInsertRow(target: FlowInsertTarget, depth: Int, running: Boolean) {
+        val outline = Color(AppPalette.OUTLINE_VARIANT)
+        Row(Modifier.fillMaxWidth().padding(start = (depth * 14 + 22).dp)) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 31.dp)
+                    .background(Color.White.copy(alpha = .55f), RoundedCornerShape(10.dp))
+                    .drawBehind {
+                        drawRoundRect(
+                            color = outline,
+                            cornerRadius = CornerRadius(10.dp.toPx()),
+                            style = Stroke(
+                                width = 1.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                            )
+                        )
+                    }
+                    .clickable(enabled = !running) { draft.insertTarget = target }
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppIcon(R.drawable.ic_add, modifier = Modifier.size(12.dp))
+                Text(
+                    if (target.parentId == null) "添加步骤" else "添加步骤 · ${target.label}",
+                    fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = Color(AppPalette.PRIMARY),
+                    modifier = Modifier.padding(start = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun ModuleLibrarySheet(target: FlowInsertTarget, running: Boolean) {
+        val document = draft.document ?: return
+        val definitions = FlowModuleCatalog.all.filter { it.category == draft.libraryCategory }
+        ModalBottomSheet(
+            onDismissRequest = { draft.insertTarget = null },
+            containerColor = MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { AppSheetDragHandle() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                Text("添加步骤", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("插入到 · ${target.label}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp))
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowModuleCatalog.Category.entries.forEach { category ->
+                        FilterChip(
+                            selected = draft.libraryCategory == category,
+                            onClick = { draft.libraryCategory = category },
+                            colors = flowFilterChipColors(),
+                            label = { Text(category.label, fontSize = 10.sp) }
+                        )
+                    }
+                }
+                Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())
+                    .padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    definitions.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            pair.forEach { definition ->
+                                val allowed = document.canInsert(definition.type, target.parentId, target.slot)
+                                ModuleCard(definition, allowed, running, Modifier.weight(1f)) {
+                                    addModule(target, definition)
+                                }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                Text(
+                    "锚点、异常兜底只能放在主流程顶层；退出循环和进入下一轮只能放在循环内。不满足条件的模块会置灰。",
+                    fontSize = 8.5.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    @Composable
+    private fun ModuleCard(
+        definition: FlowModuleCatalog.Definition,
+        enabled: Boolean,
+        running: Boolean,
+        modifier: Modifier = Modifier,
+        onClick: () -> Unit
+    ) {
+        Surface(
+            modifier = modifier.alpha(if (enabled) 1f else .45f)
+                .clickable(enabled = enabled && !running, onClick = onClick),
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(12.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.Top) {
+                FlowIconTile(definition.type, small = true)
+                Column(Modifier.padding(start = 8.dp, top = 1.dp)) {
+                    Text(definition.label, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(definition.description, fontSize = 7.8.sp, lineHeight = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                }
+            }
+        }
+    }
+
+    private fun addModule(target: FlowInsertTarget, definition: FlowModuleCatalog.Definition) {
+        var newId: String? = null
+        val added = mutate { document ->
+            val node = FlowModuleCatalog.create(definition)
+            if (definition.type == "anchor") {
+                FlowModuleCatalog.editableProps(node).put("name", document.uniqueAnchorName())
+            }
+            document.insert(target.parentId, target.slot, target.index, node)
+            newId = node.optString("id")
+        }
+        if (added) {
+            draft.insertTarget = null
+            newId?.let { draft.editingId = it }
+        }
+    }
+
+    @Composable
+    private fun NodeActionSheet(id: String, running: Boolean) {
+        val document = draft.document ?: return
+        val location = document.find(id) ?: return
+        val node = location.node
+        val type = node.optString("type")
+        val canMoveUp = location.index > 0
+        val canMoveDown = location.index < document.list(location.parentId, location.slot).length() - 1
+        ActionSheet(title = "步骤操作", onDismiss = { draft.actionId = null }) {
+            SectionCard {
+                FlowActionRow("上移", R.drawable.ic_arrow, enabled = canMoveUp && !running, rotation = -90f) {
+                    if (mutate { it.move(id, -1) }) draft.actionId = null
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                FlowActionRow("下移", R.drawable.ic_arrow, enabled = canMoveDown && !running, rotation = 90f) {
+                    if (mutate { it.move(id, 1) }) draft.actionId = null
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                FlowActionRow("复制步骤", R.drawable.ic_edit, enabled = !running) {
+                    val copy = document.duplicate(id)
+                    if (copy != null) {
+                        draft.dirty = true
+                        draft.version++
+                        draft.actionId = null
+                        draft.editingId = copy.node.optString("id")
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                FlowActionRow("移动到容器", R.drawable.ic_folder, enabled = !running) {
+                    draft.actionId = null
+                    draft.moveId = id
+                }
+                if (type != "switchCase") {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    FlowActionRow("删除步骤", R.drawable.ic_stop, enabled = !running, danger = true) {
+                        draft.actionId = null
+                        draft.deleteId = id
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun FlowActionRow(
+        label: String, icon: Int, enabled: Boolean, danger: Boolean = false,
+        rotation: Float = 0f, onClick: () -> Unit
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(enabled = enabled, onClick = onClick)
+                .heightIn(min = 50.dp).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.rotate(rotation)) { IconTileLocal(icon, warning = danger, small = true) }
+            Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 11.dp),
+                color = if (danger) Color(AppPalette.ERROR) else MaterialTheme.colorScheme.onSurface.copy(
+                    alpha = if (enabled) 1f else .4f))
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun MoveNodeSheet(id: String, running: Boolean) {
+        val document = draft.document ?: return
+        val targets = remember(draft.version) { document.containerTargets(id) }
+        ModalBottomSheet(
+            onDismissRequest = { draft.moveId = null },
+            containerColor = MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { AppSheetDragHandle() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                Text("移动到容器", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("步骤会追加到所选容器的末尾，可再返回大纲调整顺序。",
+                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 3.dp, bottom = 10.dp))
+                Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                    SectionCard {
+                        targets.forEachIndexed { index, target ->
+                            if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            DesignRow(target.label, "", R.drawable.ic_folder, enabled = !running, compact = true) {
+                                val moved = mutate { doc ->
+                                    val list = doc.list(target.parentId, target.slot)
+                                    doc.moveTo(id, target.parentId, target.slot, list.length())
+                                }
+                                if (moved) draft.moveId = null
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+            }
+        }
+    }
+
+    @Composable
+    internal fun DeleteNodeDialog(id: String, running: Boolean) {
+        val document = draft.document ?: return
+        val node = document.find(id)?.node ?: return
+        val title = stepTitle(node)
+        val childCount = countChildren(node)
+        val hasChildren = childCount > 0
+        ConfirmActionSheet(
+            title = "删除步骤",
+            message = "确定删除「$title」？" + if (hasChildren) "容器内的 $childCount 个步骤也会一并删除。" else "此操作无法撤销。",
+            confirmLabel = "删除",
+            onDismiss = { draft.deleteId = null },
+            onConfirm = {
+                if (mutate { it.remove(id) }) {
+                    draft.deleteId = null
+                    if (draft.editingId == id) draft.editingId = null
+                }
+            },
+            danger = true,
+            enabled = !running
+        )
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    internal fun ImagePickerSheet(target: FlowImageTarget, running: Boolean) {
+        var query by remember { mutableStateOf("") }
+        val selected = imageValue(target)
+        val filtered = draft.assets.filter { query.isBlank() || it.file.name.contains(query, ignoreCase = true) }
+        ModalBottomSheet(
+            onDismissRequest = { draft.imageTarget = null },
+            containerColor = MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { AppSheetDragHandle() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                Text("选择图片素材", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("当前任务 · images/ · ${draft.assets.size} 张", fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+                DesignField("搜索素材名称", query, { query = it }, modifier = Modifier.padding(top = 8.dp), compact = true)
+                Column(Modifier.fillMaxWidth().heightIn(max = 390.dp).verticalScroll(rememberScrollState())
+                    .padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    filtered.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            pair.forEach { info ->
+                                val active = selected.removePrefix("images/") == info.file.name
+                                Surface(
+                                    modifier = Modifier.weight(1f)
+                                        .clickable(enabled = !running) {
+                                            setImage(target, info.file.name)
+                                            draft.imageTarget = null
+                                        },
+                                    color = if (active) Color(AppPalette.PRIMARY_CONTAINER) else MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (active) Color(AppPalette.PRIMARY) else MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                ) {
+                                    Column(Modifier.padding(7.dp)) {
+                                        Box(Modifier.fillMaxWidth().height(70.dp)
+                                            .background(Color(AppPalette.SURFACE_CONTAINER), RoundedCornerShape(8.dp)),
+                                            contentAlignment = Alignment.Center) {
+                                            AssetThumbnail(info.file, info.file.lastModified(), info.sizeBytes,
+                                                Modifier.size(66.dp))
+                                        }
+                                        Text(info.file.name, fontSize = 8.5.sp, lineHeight = 12.sp,
+                                            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 5.dp))
+                                        Text("${info.dimensionText()} · ${info.sizeText()}", fontSize = 7.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    }
+                                }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                    if (filtered.isEmpty()) {
+                        Text(if (draft.assets.isEmpty()) "任务还没有素材，可以从相册导入第一张图片。" else "没有匹配的素材。",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp))
+                    }
+                }
+                SecondaryAction(if (draft.importing) "正在导入…" else "从相册导入", enabled = !draft.importing && !running) {
+                    launchImageImport()
+                }
+                Spacer(Modifier.height(18.dp))
+            }
+        }
+    }
+
+    private fun stepTitle(node: JSONObject): String {
+        val base = FlowModuleCatalog.displayName(node)
+        val custom = node.optString("title").trim()
+        return if (custom.isBlank() || custom == base || custom == node.optString("type")) base else "$base · $custom"
+    }
+
+    private fun countChildren(node: JSONObject): Int {
+        var count = 0
+        fun visit(array: JSONArray?) {
+            if (array == null) return
+            for (index in 0 until array.length()) {
+                count++
+                val child = array.optJSONObject(index) ?: continue
+                listOf("children", "then", "else").forEach { visit(child.optJSONArray(it)) }
+            }
+        }
+        listOf("children", "then", "else").forEach { visit(node.optJSONArray(it)) }
+        return count
+    }
+
+    private sealed interface OutlineRow {
+        val key: String
+
+        data class Step(val flat: FlowDocument.FlatNode) : OutlineRow {
+            override val key: String = "step:" + flat.node.optString("id")
+        }
+
+        data class Branch(override val key: String, val label: String, val depth: Int) : OutlineRow
+
+        data class Insert(val target: FlowInsertTarget, val depth: Int) : OutlineRow {
+            override val key: String = "insert:${target.parentId}:${target.slot}"
+        }
+    }
+
+    /** 把树展开成大纲行；容器后面紧跟自己的插入入口。 */
+    private fun outlineRows(document: FlowDocument): List<OutlineRow> {
+        val rows = mutableListOf<OutlineRow>()
+
+        fun walk(list: JSONArray, parentId: String?, slot: String, depth: Int) {
+            for (index in 0 until list.length()) {
+                val node = list.optJSONObject(index) ?: continue
+                val id = node.optString("id")
+                rows += OutlineRow.Step(FlowDocument.FlatNode(node, parentId, slot, index, depth, index + 1, false))
+                val type = node.optString("type")
+                when (type) {
+                    "sequence", "repeat", "onError" -> {
+                        val children = node.optJSONArray("children") ?: JSONArray()
+                        walk(children, id, "children", depth + 1)
+                        val targetLabel = when (type) {
+                            "sequence" -> "顺序组末尾"
+                            "repeat" -> "循环体末尾"
+                            else -> "兜底步骤末尾"
+                        }
+                        rows += OutlineRow.Insert(
+                            FlowInsertTarget(id, "children", children.length(), targetLabel),
+                            depth + 1
+                        )
+                    }
+                    "condition" -> {
+                        val thenNodes = node.optJSONArray("then") ?: JSONArray()
+                        val elseNodes = node.optJSONArray("else") ?: JSONArray()
+                        rows += OutlineRow.Branch("branch:$id:then", "如果", depth + 1)
+                        walk(thenNodes, id, "then", depth + 1)
+                        rows += OutlineRow.Insert(FlowInsertTarget(id, "then", thenNodes.length(), "「如果」分支末尾"), depth + 1)
+                        rows += OutlineRow.Branch("branch:$id:else", "否则", depth + 1)
+                        walk(elseNodes, id, "else", depth + 1)
+                        rows += OutlineRow.Insert(FlowInsertTarget(id, "else", elseNodes.length(), "「否则」分支末尾"), depth + 1)
+                    }
+                    "imageSwitch" -> {
+                        val cases = node.optJSONArray("children") ?: JSONArray()
+                        walk(cases, id, "children", depth + 1)
+                        val fallback = node.optJSONArray("else") ?: JSONArray()
+                        rows += OutlineRow.Branch("branch:$id:else", "都不命中", depth + 1)
+                        walk(fallback, id, "else", depth + 1)
+                    }
+                    "switchCase" -> {
+                        node.optJSONArray("children")?.let { walk(it, id, "children", depth + 1) }
+                    }
+                }
+            }
+        }
+
+        walk(document.nodes, null, "children", 0)
+        rows += OutlineRow.Insert(FlowInsertTarget(null, "children", document.nodes.length(), "主流程末尾"), 0)
+        return rows
+    }
+
+    companion object {
+        const val EXTRA_TASK = "task_name"
+    }
+}
+
+/** 模块图标映射；只做视觉分类，不参与流程语义。 */
+internal fun flowIcon(type: String): Int = when (type) {
+    "click", "repeatClick" -> R.drawable.ic_click
+    "swipe" -> R.drawable.ic_swipe
+    "wait", "waitCondition", "waitImageAppear", "waitImageGone", "waitClick", "waitStable", "waitEvent" -> R.drawable.ic_clock
+    "log" -> R.drawable.ic_tool_log
+    "sequence" -> R.drawable.ic_sequence
+    "repeat" -> R.drawable.ic_loop
+    "condition", "imageSwitch" -> R.drawable.ic_condition
+    "image", "switchCase" -> R.drawable.ic_image
+    "multiImage", "dialogClear" -> R.drawable.ic_multi
+    "text" -> R.drawable.ic_text
+    "anchor" -> R.drawable.ic_anchor
+    "onError" -> R.drawable.ic_stop
+    "break", "continue", "endRound", "stop" -> R.drawable.ic_stop
+    else -> R.drawable.ic_code
+}
+
+/** 按模块语义取色，与设计稿的蓝 / 绿 / 沙 / 红分组一致。 */
+@Composable
+internal fun FlowIconTile(type: String, warning: Boolean = false, small: Boolean = true) {
+    val bg: Int
+    val fg: Int
+    when {
+        warning -> { bg = AppPalette.ERROR_CONTAINER; fg = AppPalette.ERROR }
+        type in setOf("sequence", "log") -> { bg = AppPalette.SECONDARY_CONTAINER; fg = AppPalette.SUCCESS }
+        type in setOf("condition", "imageSwitch", "anchor") -> { bg = AppPalette.TERTIARY_CONTAINER; fg = AppPalette.TERTIARY }
+        type in setOf("onError", "stop", "break", "continue", "endRound") -> {
+            bg = AppPalette.ERROR_CONTAINER; fg = AppPalette.ERROR
+        }
+        else -> { bg = AppPalette.PRIMARY_CONTAINER; fg = AppPalette.PRIMARY }
+    }
+    Surface(color = Color(bg), contentColor = Color(fg),
+        shape = RoundedCornerShape(if (small) 8.dp else 10.dp)) {
+        Box(Modifier.size(if (small) 27.dp else 33.dp), contentAlignment = Alignment.Center) {
+            AppIcon(flowIcon(type), modifier = Modifier.size(if (small) 15.dp else 18.dp))
+        }
+    }
+}
+
+/** 设计稿中的 33×19 小开关；Material Switch 在步骤行里过高。 */
+@Composable
+internal fun FlowSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Box(
+        Modifier.size(width = 33.dp, height = 19.dp)
+            .clip(RoundedCornerShape(99.dp))
+            .background(if (checked) Color(AppPalette.PRIMARY) else Color(0xFFCCD5DF))
+            .clickable(enabled = enabled) { onChange(!checked) }
+            .padding(3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        Box(Modifier.size(13.dp).background(Color.White, CircleShape))
+    }
+}
+
+/** 设计稿中的细轨道滑块；Material 3 Slider 的粗轨道与竖条拇指不适合参数页密度。 */
+@Composable
+internal fun FlowSlider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier) {
+    val start = 0.5f
+    val end = 1f
+    val fraction = ((value - start) / (end - start)).coerceIn(0f, 1f)
+    BoxWithConstraints(
+        modifier.fillMaxWidth().height(28.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val thumb = 14.dp
+        val travel = (maxWidth - thumb).coerceAtLeast(0.dp)
+        Box(Modifier.fillMaxWidth().height(4.dp)
+            .background(Color(0xFFDCE4EE), RoundedCornerShape(99.dp)))
+        if (fraction > 0f) {
+            Box(Modifier.fillMaxWidth(fraction).height(4.dp)
+                .background(Color(AppPalette.PRIMARY), RoundedCornerShape(99.dp)))
+        }
+        Box(
+            Modifier.offset(x = travel * fraction).size(thumb)
+                .background(Color.White, CircleShape)
+                .border(2.dp, Color(AppPalette.PRIMARY), CircleShape)
+        )
+        Box(
+            Modifier.matchParentSize().pointerInput(Unit) {
+                awaitEachGesture {
+                    fun update(x: Float) {
+                        val ratio = (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onValueChange(start + ratio * (end - start))
+                    }
+                    val down = awaitFirstDown()
+                    update(down.position.x)
+                    down.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        if (!change.pressed) break
+                        update(change.position.x)
+                        change.consume()
+                    }
+                }
+            }
+        )
+    }
+}
+
+/** 流程页筛选片统一使用雾蓝选中态，避免 Material 默认的绿色。 */
+@Composable
+internal fun flowFilterChipColors() = FilterChipDefaults.filterChipColors(
+    containerColor = MaterialTheme.colorScheme.surface,
+    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    selectedContainerColor = Color(AppPalette.PRIMARY_CONTAINER),
+    selectedLabelColor = Color(AppPalette.ON_PRIMARY_CONTAINER)
+)
+
+/** 流程页统一的小图标底座。 */
+@Composable
+internal fun IconTileLocal(icon: Int, container: Boolean = false, warning: Boolean = false, small: Boolean = false) {
+    val bg = when {
+        warning -> AppPalette.ERROR_CONTAINER
+        container -> AppPalette.SECONDARY_CONTAINER
+        else -> AppPalette.PRIMARY_CONTAINER
+    }
+    val fg = when {
+        warning -> AppPalette.ERROR
+        container -> AppPalette.SUCCESS
+        else -> AppPalette.PRIMARY
+    }
+    Surface(color = Color(bg), contentColor = Color(fg),
+        shape = RoundedCornerShape(if (small) 8.dp else 10.dp)) {
+        Box(Modifier.size(if (small) 27.dp else 33.dp), contentAlignment = Alignment.Center) {
+            AppIcon(icon, modifier = Modifier.size(if (small) 15.dp else 18.dp))
+        }
+    }
+}

@@ -30,6 +30,7 @@ import com.forest.android.assistant.openFloatingTasks
 import com.forest.android.assistant.R
 import com.forest.android.assistant.ui.*
 import com.forest.android.assistant.core.engine.ScriptRunner
+import com.forest.android.assistant.core.flow.FlowCompiler
 import com.forest.android.assistant.core.recording.RecordingService
 import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.core.task.TaskOrder
@@ -252,7 +253,10 @@ private fun MainActivity.TaskRow(task: TaskManager.TaskInfo, runState: ScriptRun
     iconDragModifier: Modifier = Modifier) {
     val schedule = schedules[task.name]
     val enabled = !taskMutationBusy && !taskTransferBusy
-    val subtitle = schedule?.describe() ?: taskSubtitles[task.name]?.ifBlank { "脚本任务 · 待运行" } ?: "脚本任务 · 待运行"
+    val visual = remember(task.name, taskMetadataVersion) { FlowCompiler.isVisual(this, task.name) }
+    val subtitle = schedule?.describe()
+        ?: if (visual) "可视化流程 · 待运行"
+        else taskSubtitles[task.name]?.ifBlank { "脚本任务 · 待运行" } ?: "脚本任务 · 待运行"
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { menuTask = task.name }
         .heightIn(min = 60.dp)
         .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
@@ -265,6 +269,7 @@ private fun MainActivity.TaskRow(task: TaskManager.TaskInfo, runState: ScriptRun
             IconTile(
                 when {
                     schedule != null -> R.drawable.ic_clock
+                    visual -> R.drawable.ic_flow
                     imageTask -> R.drawable.ic_tool_shot
                     readingTask -> R.drawable.ic_tool_log
                     checkTask -> R.drawable.ic_check

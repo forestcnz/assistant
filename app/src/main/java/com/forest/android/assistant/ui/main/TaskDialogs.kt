@@ -48,7 +48,7 @@ import kotlinx.coroutines.withContext
 /** 任务操作菜单：编辑脚本 / 循环执行 / 定时任务 / 模板截取 / 素材管理 */
 @Composable
 internal fun MainActivity.TaskMenuDialog(
-    taskName: String, onDismiss: () -> Unit, onEditScript: () -> Unit, onRename: () -> Unit,
+    taskName: String, onDismiss: () -> Unit, onEditFlow: () -> Unit, onEditScript: () -> Unit, onRename: () -> Unit,
     onDelete: () -> Unit, onManageAssets: () -> Unit, onLoop: () -> Unit,
     onSchedule: () -> Unit, onExportZip: () -> Unit, onHistory: () -> Unit
 ) {
@@ -74,7 +74,7 @@ internal fun MainActivity.TaskMenuDialog(
             Surface(color = Color(AppPalette.PRIMARY_CONTAINER), contentColor = Color(AppPalette.ON_SURFACE_VARIANT),
                 shape = RoundedCornerShape(20.dp)) {
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    AppIcon(R.drawable.ic_code, modifier = Modifier.size(24.dp))
+                    AppIcon(if (visual) R.drawable.ic_flow else R.drawable.ic_code, modifier = Modifier.size(24.dp))
                 }
             }
             Column(Modifier.weight(1f).padding(start = 15.dp)) {
@@ -118,6 +118,19 @@ internal fun MainActivity.TaskMenuDialog(
             } }
         }
         WorkCard(Modifier.fillMaxWidth()) {
+            if (visual) {
+                // 流程任务把原生步骤编辑放在主路径，脚本编辑保留为高级操作。
+                DesignRow(
+                    "编辑流程",
+                    "步骤树 · 参数与素材",
+                    R.drawable.ic_flow,
+                    enabled = !runState.running,
+                    trailing = { StatusBadge("主入口") },
+                    compact = true,
+                    onClick = onEditFlow
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
             DesignRow(
                 "编辑脚本",
                 if (visual) "task.js · 保存后转为普通脚本任务" else "task.js · JavaScript",
@@ -150,6 +163,7 @@ internal fun MainActivity.TaskMenuDialog(
     if (showMenu) ActionSheet("任务操作", onDismiss = { showMenu = false }) {
         SectionCard {
             buildList {
+                if (visual) add(Triple("编辑流程", R.drawable.ic_flow, onEditFlow))
                 add(Triple(
                     if (visual) "编辑脚本并转为普通任务" else "编辑脚本",
                     R.drawable.ic_code,
@@ -267,6 +281,7 @@ internal fun MainActivity.RenameTaskDialog(oldName: String) {
         onDismissRequest = { if (!taskMutationBusy) renamingTask = null },
         containerColor = MaterialTheme.colorScheme.background,
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+        dragHandle = { AppSheetDragHandle() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
@@ -303,9 +318,9 @@ internal fun MainActivity.CreateTaskDialog(
     onConfirm: (String, TaskManager.Scaffold) -> Unit
 ) {
     var name by rememberSaveable { mutableStateOf("") }
-    var scaffold by rememberSaveable { mutableStateOf(TaskManager.Scaffold.BLANK) }
-    // APP 只创建脚本任务；兼容旧版保存过的 VISUAL 选中状态。
-    val selectedScaffold = scaffold.takeUnless { it == TaskManager.Scaffold.VISUAL } ?: TaskManager.Scaffold.BLANK
+    var scaffold by rememberSaveable { mutableStateOf(TaskManager.Scaffold.VISUAL) }
+    // 默认推荐可视化流程，与设计稿的创建路径一致；仍可切回任意脚本模板。
+    val selectedScaffold = scaffold
     val trimmed = name.trim()
     val nameError = when {
         trimmed.length > 50 -> "名称最多 50 个字符"
@@ -345,8 +360,9 @@ internal fun MainActivity.CreateTaskDialog(
                 modifier = Modifier.padding(top = 6.dp, start = 2.dp))
         }
         SectionLabel("从一个模板开始")
-        TaskManager.Scaffold.entries.filterNot { it == TaskManager.Scaffold.VISUAL }.forEach { option ->
+        TaskManager.Scaffold.entries.forEach { option ->
             val icon = when (option) {
+                TaskManager.Scaffold.VISUAL -> R.drawable.ic_flow
                 TaskManager.Scaffold.SIGN_IN -> R.drawable.ic_check
                 TaskManager.Scaffold.FIND_IMAGE -> R.drawable.ic_tool_shot
                 else -> R.drawable.ic_code
@@ -354,14 +370,18 @@ internal fun MainActivity.CreateTaskDialog(
             // 设计稿使用更短的模板说明，避免窄屏换行把选项撑高。
             val desc = when (option) {
                 TaskManager.Scaffold.BLANK -> "从一段基础脚本自由开始"
+                TaskManager.Scaffold.VISUAL -> "用步骤树编排点击、找图和条件"
                 TaskManager.Scaffold.SIGN_IN -> "常用的点击与等待示例"
                 TaskManager.Scaffold.FIND_IMAGE -> "学习图片识别和自动点击"
-                else -> option.desc
             }
             ChoiceCard(option.label, desc, selectedScaffold == option, icon = icon) { scaffold = option }
         }
-        Text("需要拖拽编排流程？在「设置 → 局域网 Web 编辑」中创建和编辑流程任务。",
+        Text(
+            if (scaffold == TaskManager.Scaffold.VISUAL)
+                "创建后会直接进入流程编辑器，点击“添加步骤”开始编排。"
+            else "创建后可在任务详情中编辑 task.js；需要步骤编排时可新建可视化流程。",
             Modifier.fillMaxWidth().background(Color(AppPalette.PRIMARY_CONTAINER), RoundedCornerShape(12.dp)).padding(14.dp),
-            fontSize = 10.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            fontSize = 10.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

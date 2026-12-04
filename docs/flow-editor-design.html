@@ -1,0 +1,955 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>雕雕助手 · 原生流程编辑器设计稿</title>
+  <style>
+    :root {
+      --ink: #223047;
+      --muted: #616e80;
+      --line: #e2e5ea;
+      --paper: #ffffff;
+      --canvas: #faf9f6;
+      --soft: #f7f8fa;
+      --soft-2: #eef1f5;
+      --blue: #3566a0;
+      --blue-deep: #284f7d;
+      --blue-soft: #edf2f8;
+      --sand: #ebd9b4;
+      --sand-soft: #f7eedc;
+      --green: #36735b;
+      --green-soft: #edf5f1;
+      --amber: #94601f;
+      --amber-soft: #fbf2df;
+      --red: #ae4647;
+      --red-soft: #f9e9e6;
+      --shadow: 0 20px 50px rgba(34, 48, 71, .10), 0 3px 10px rgba(34, 48, 71, .05);
+      --phone-shadow: 0 22px 36px rgba(34, 48, 71, .16), 0 4px 10px rgba(34, 48, 71, .08);
+      font-family: Roboto, "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+      color: var(--ink);
+      background: #f2f1ec;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    * { scrollbar-width: none; }
+    *::-webkit-scrollbar { display: none; }
+    [hidden] { display: none !important; }
+    body { margin: 0; }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 3px solid #9db6d4; outline-offset: 3px; }
+    a { color: inherit; text-decoration: none; }
+    h1, h2, h3, h4, p { margin: 0; }
+    svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background-image: radial-gradient(rgba(34, 48, 71, .075) .7px, transparent .7px);
+      background-size: 16px 16px;
+      mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%);
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%);
+    }
+
+    .page { position: relative; width: min(1480px, 100%); margin-inline: auto; padding: 46px 40px 86px; }
+    .masthead { display: flex; align-items: flex-start; justify-content: space-between; gap: 32px; }
+    .brand-lockup { display: flex; align-items: flex-start; gap: 18px; min-width: 0; }
+    .brand-lockup > div { min-width: 0; }
+    .brand-lockup > img { flex: none; width: 70px; height: 70px; filter: drop-shadow(0 7px 10px rgba(73, 53, 46, .14)); }
+    .eyebrow { font-size: 10px; font-weight: 700; letter-spacing: .16em; color: var(--blue); text-transform: uppercase; }
+    h1 { margin-top: 7px; font-size: clamp(38px, 4.6vw, 62px); line-height: .98; letter-spacing: -.055em; font-weight: 750; }
+    .lede { max-width: 760px; margin-top: 14px; color: var(--muted); font-size: 14px; line-height: 23px; overflow-wrap: anywhere; }
+    .hero-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; max-width: 300px; padding-top: 8px; }
+    .tag { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 99px; background: rgba(255,255,255,.72); font-size: 10px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+    .tag::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--blue); }
+    .tag.sand::before { background: var(--sand); }
+    .tag.green::before { background: var(--green); }
+
+    .screen-index { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 28px; padding: 6px; border: 1px solid var(--line); border-radius: 16px; background: rgba(255,255,255,.56); width: fit-content; }
+    .screen-index a { display: inline-flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 10px; color: var(--muted); font-size: 10.5px; font-weight: 600; transition: background .15s ease, color .15s ease; }
+    .screen-index a:hover { background: var(--blue-soft); color: var(--blue-deep); }
+    .screen-index b { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--soft-2); color: var(--ink); font-size: 8.5px; font-weight: 700; }
+
+    .board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px; margin-top: 30px; align-items: start; }
+    .screen-card { min-width: 0; padding: 18px 18px 16px; border: 1px solid rgba(226, 229, 234, .9); border-radius: 28px; background: rgba(255,255,255,.62); box-shadow: 0 1px 0 rgba(255,255,255,.8) inset; }
+    .screen-head { display: flex; align-items: flex-start; gap: 10px; min-height: 45px; margin-bottom: 12px; }
+    .screen-num { flex: none; display: grid; place-items: center; width: 27px; height: 27px; border-radius: 9px; background: var(--ink); color: #d9e7f4; font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+    .screen-head h2 { font-size: 14px; line-height: 18px; letter-spacing: -.02em; }
+    .screen-head p { margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 15px; }
+    .screen-note { margin-top: 12px; color: var(--muted); font-size: 10px; line-height: 17px; }
+    .screen-note b { color: var(--ink); font-weight: 650; }
+
+    .phone { position: relative; display: flex; flex-direction: column; width: min(100%, 390px); height: 840px; margin-inline: auto; overflow: hidden; border: 6px solid #263341; border-radius: 36px; background: var(--canvas); box-shadow: var(--phone-shadow); isolation: isolate; }
+    .statusbar { flex: none; height: 28px; display: flex; align-items: center; justify-content: space-between; padding: 0 18px; background: var(--canvas); color: var(--ink); font-size: 10px; font-weight: 650; letter-spacing: .01em; }
+    .status-icons { display: flex; align-items: center; gap: 5px; }
+    .signal { width: 10px; height: 8px; background: currentColor; clip-path: polygon(0 100%, 100% 0, 100% 100%); }
+    .wifi { width: 10px; height: 8px; border: 2px solid transparent; border-top-color: currentColor; border-radius: 100%; }
+    .battery { position: relative; width: 15px; height: 8px; border: 1px solid currentColor; border-radius: 2px; }
+    .battery::before { content: ""; position: absolute; inset: 1px; background: currentColor; border-radius: 1px; }
+    .battery::after { content: ""; position: absolute; right: -3px; top: 2px; width: 2px; height: 2px; background: currentColor; }
+    .app { min-height: 0; flex: 1; display: flex; flex-direction: column; background: var(--canvas); }
+    .appbar { flex: none; min-height: 62px; display: flex; align-items: center; gap: 9px; padding: 8px 15px; border-bottom: 1px solid var(--line); background: var(--canvas); }
+    .back { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); }
+    .back svg { width: 15px; height: 15px; }
+    .appbar-copy { flex: 1; min-width: 0; }
+    .appbar-copy h3 { overflow: hidden; font-size: 15px; line-height: 18px; font-weight: 700; letter-spacing: -.03em; text-overflow: ellipsis; white-space: nowrap; }
+    .appbar-copy p { overflow: hidden; margin-top: 2px; color: var(--muted); font-size: 8.5px; line-height: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    .appbar-action { flex: none; padding: 7px 10px; border-radius: 10px; background: var(--blue); color: #fff; font-size: 10px; font-weight: 650; }
+    .appbar-action.quiet { background: var(--blue-soft); color: var(--blue-deep); }
+    .more { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; color: var(--muted); }
+    .more svg { width: 16px; height: 16px; }
+
+    .content { min-height: 0; flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 13px 15px 18px; overflow: hidden; }
+    .content.tight { gap: 7px; padding-top: 11px; }
+    .footer { flex: none; padding: 9px 15px 13px; background: linear-gradient(to top, var(--canvas) 70%, rgba(250,249,246,0)); }
+    .gesturebar { flex: none; height: 18px; display: grid; place-items: center; background: var(--canvas); }
+    .gesturebar::after { content: ""; width: 92px; height: 4px; border-radius: 99px; background: var(--ink); opacity: .9; }
+
+    .section-title { margin: 4px 2px 0; color: var(--ink); font-size: 10.5px; line-height: 14px; font-weight: 700; letter-spacing: -.01em; }
+    .card { overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); }
+    .row { display: flex; align-items: center; gap: 9px; min-height: 51px; padding: 8px 11px; }
+    .row + .row { border-top: 1px solid var(--line); }
+    .row.primary { background: linear-gradient(90deg, rgba(237,242,248,.95), rgba(255,255,255,.4)); }
+    .icon-box { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--blue-soft); color: var(--blue); }
+    .icon-box.green { background: var(--green-soft); color: var(--green); }
+    .icon-box.sand { background: var(--sand-soft); color: #92713e; }
+    .icon-box.red { background: var(--red-soft); color: var(--red); }
+    .icon-box svg { width: 17px; height: 17px; }
+    .row-copy { flex: 1; min-width: 0; }
+    .row-copy b { display: block; overflow: hidden; font-size: 11.5px; line-height: 16px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .row-copy small { display: block; overflow: hidden; margin-top: 1px; color: var(--muted); font-size: 8.7px; line-height: 12px; text-overflow: ellipsis; white-space: nowrap; }
+    .chevron { flex: none; width: 14px; height: 14px; color: #a7b1be; }
+    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px; border-radius: 99px; background: var(--blue-soft); color: var(--blue-deep); font-size: 8.5px; line-height: 11px; font-weight: 650; white-space: nowrap; }
+    .badge.green { background: var(--green-soft); color: var(--green); }
+    .badge.sand { background: var(--sand-soft); color: #92713e; }
+    .badge.red { background: var(--red-soft); color: var(--red); }
+    .badge::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+    .switch { flex: none; position: relative; width: 33px; height: 19px; border-radius: 99px; background: #ccd5df; }
+    .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(34,48,71,.18); }
+    .switch.on { background: var(--blue); }
+    .switch.on::after { left: 17px; }
+    .dots { flex: none; width: 16px; height: 20px; color: #a7b1be; }
+    .dots svg { width: 15px; height: 15px; }
+
+    .notice { display: flex; align-items: flex-start; gap: 7px; padding: 9px 10px; border-radius: 12px; background: var(--blue-soft); color: var(--blue-deep); font-size: 9px; line-height: 14px; }
+    .notice.sand { background: var(--sand-soft); color: #7d5a2b; }
+    .notice.red { background: var(--red-soft); color: var(--red); }
+    .notice svg { flex: none; width: 13px; height: 13px; margin-top: 1px; }
+
+    /* 01 任务详情 */
+    .task-hero { display: flex; align-items: center; gap: 10px; padding: 4px 1px 2px; }
+    .task-avatar { flex: none; display: grid; place-items: center; width: 47px; height: 47px; border-radius: 15px; background: var(--blue-soft); color: var(--blue); }
+    .task-avatar svg { width: 24px; height: 24px; }
+    .task-hero-copy { flex: 1; min-width: 0; }
+    .task-hero-copy h4 { overflow: hidden; font-size: 18px; line-height: 22px; font-weight: 750; letter-spacing: -.045em; text-overflow: ellipsis; white-space: nowrap; }
+    .task-hero-copy p { overflow: hidden; margin-top: 2px; color: var(--muted); font-size: 9.5px; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; padding: 8px 0; border-block: 1px solid var(--line); }
+    .stat { min-width: 0; padding: 0 10px; }
+    .stat + .stat { border-left: 1px solid var(--line); }
+    .stat b { display: block; overflow: hidden; font-size: 13px; line-height: 17px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .stat small { display: block; margin-top: 2px; color: var(--muted); font-size: 8.5px; line-height: 12px; white-space: nowrap; }
+    .inline-action { flex: none; padding: 5px 7px; border-radius: 8px; background: var(--blue-soft); color: var(--blue-deep); font-size: 8.5px; font-weight: 650; white-space: nowrap; }
+
+    /* 02 新建任务 */
+    .field-label { display: block; margin: 1px 2px 5px; color: var(--muted); font-size: 9px; font-weight: 650; }
+    .input { display: flex; align-items: center; min-height: 39px; padding: 0 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); font-size: 11.5px; }
+    .input.muted { color: #9aa5b4; }
+    .template-list { display: flex; flex-direction: column; gap: 6px; }
+    .template { display: flex; align-items: center; gap: 9px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 13px; background: var(--paper); }
+    .template.active { border-color: #a9c1da; background: var(--blue-soft); box-shadow: 0 0 0 1px rgba(53,102,160,.08) inset; }
+    .radio { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border: 1.5px solid #b8c2cf; border-radius: 50%; background: #fff; }
+    .template.active .radio { border-color: var(--blue); }
+    .template.active .radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--blue); }
+    .template-copy { flex: 1; min-width: 0; }
+    .template-copy b { display: block; font-size: 11.5px; line-height: 16px; font-weight: 650; }
+    .template-copy small { display: block; margin-top: 1px; color: var(--muted); font-size: 8.7px; line-height: 12px; }
+    .template .icon-box { width: 30px; height: 30px; border-radius: 9px; }
+    .primary-btn { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 44px; border: 0; border-radius: 13px; background: var(--blue); color: #fff; font-size: 13px; font-weight: 700; letter-spacing: -.01em; }
+    .primary-btn.ghost { background: var(--blue-soft); color: var(--blue-deep); }
+
+    /* 03 流程编辑 */
+    .flow-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 1px 1px; }
+    .flow-meta span { color: var(--muted); font-size: 8.7px; }
+    .flow-list { display: flex; flex-direction: column; gap: 6px; }
+    .step { display: flex; align-items: stretch; gap: 5px; }
+    .step-rail { flex: none; width: 17px; display: flex; align-items: center; justify-content: center; color: #a7b1be; }
+    .step-rail b { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--soft-2); color: var(--muted); font-size: 7.5px; font-weight: 700; }
+    .step-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+    .step-main.container-main { background: var(--soft); }
+    .step-icon { flex: none; display: grid; place-items: center; width: 27px; height: 27px; border-radius: 8px; background: var(--blue-soft); color: var(--blue); }
+    .step-icon.green { background: var(--green-soft); color: var(--green); }
+    .step-icon.sand { background: var(--sand-soft); color: #92713e; }
+    .step-icon.red { background: var(--red-soft); color: var(--red); }
+    .step-icon svg { width: 15px; height: 15px; }
+    .step-copy { flex: 1; min-width: 0; }
+    .step-title { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .step-title b { overflow: hidden; font-size: 10.5px; line-height: 14px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .step-sub { overflow: hidden; margin-top: 1px; color: var(--muted); font-size: 8px; line-height: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    .step-tools { flex: none; display: flex; align-items: center; gap: 4px; }
+    .step-tools .switch { transform: scale(.86); transform-origin: center right; }
+    .container-body { display: flex; flex-direction: column; gap: 5px; margin: 5px 0 0 22px; padding-left: 8px; border-left: 1px dashed #cbd5e0; }
+    .container-body .step-main { background: #fff; }
+    .branch-label { display: flex; align-items: center; gap: 5px; margin: 1px 0 0 2px; color: var(--muted); font-size: 7.5px; line-height: 10px; font-weight: 700; letter-spacing: .09em; }
+    .branch-label::before { content: ""; width: 10px; height: 1px; background: #cbd5e0; }
+    .insert { display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 31px; border: 1px dashed #c3cfdb; border-radius: 10px; background: rgba(53,102,160,.035); color: var(--blue); font-size: 9px; font-weight: 650; }
+    .insert svg { width: 12px; height: 12px; }
+    .floating-save { position: absolute; right: 14px; bottom: 38px; display: flex; align-items: center; gap: 5px; padding: 9px 11px; border-radius: 12px; background: var(--ink); color: #f2f7fc; font-size: 9.5px; font-weight: 650; box-shadow: 0 8px 18px rgba(34,48,71,.2); }
+
+    /* 04 模块库 / 08 图片选择 */
+    .scrim { position: absolute; inset: 0; z-index: 2; background: rgba(34, 48, 71, .38); backdrop-filter: blur(1.5px); }
+    .sheet { position: absolute; right: 0; bottom: 0; left: 0; z-index: 3; display: flex; flex-direction: column; max-height: 77%; padding: 9px 14px 20px; border-radius: 24px 24px 0 0; background: var(--paper); box-shadow: 0 -18px 46px rgba(34,48,71,.18); }
+    .grabber { align-self: center; width: 34px; height: 4px; margin-bottom: 9px; border-radius: 99px; background: #d8dfe8; }
+    .sheet-head { display: flex; align-items: flex-start; gap: 8px; }
+    .sheet-head-copy { flex: 1; min-width: 0; }
+    .sheet-head h3 { font-size: 15px; line-height: 19px; font-weight: 750; letter-spacing: -.03em; }
+    .sheet-head p { margin-top: 2px; color: var(--muted); font-size: 8.7px; line-height: 12px; }
+    .close { flex: none; display: grid; place-items: center; width: 27px; height: 27px; border-radius: 9px; background: var(--soft); color: var(--muted); font-size: 17px; line-height: 1; font-weight: 400; }
+    .chips { display: flex; gap: 5px; margin-top: 11px; overflow: hidden; }
+    .chip { flex: none; padding: 6px 9px; border: 1px solid var(--line); border-radius: 99px; background: var(--paper); color: var(--muted); font-size: 8.8px; font-weight: 650; white-space: nowrap; }
+    .chip.active { border-color: #b6cce2; background: var(--blue-soft); color: var(--blue-deep); }
+    .module-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 9px; overflow: hidden; }
+    .module { display: flex; align-items: flex-start; gap: 7px; min-width: 0; padding: 9px 8px; border: 1px solid var(--line); border-radius: 11px; background: var(--paper); }
+    .module.disabled { background: #fafbfc; opacity: .55; }
+    .module .icon-box { width: 27px; height: 27px; border-radius: 8px; }
+    .module .icon-box svg { width: 14px; height: 14px; }
+    .module-copy { min-width: 0; padding-top: 1px; }
+    .module-copy b { display: block; font-size: 9.5px; line-height: 13px; font-weight: 650; }
+    .module-copy small { display: block; overflow: hidden; margin-top: 1px; color: var(--muted); font-size: 7.7px; line-height: 10px; text-overflow: ellipsis; white-space: nowrap; }
+    .sheet-hint { display: flex; align-items: center; gap: 5px; margin-top: 9px; color: var(--muted); font-size: 8px; line-height: 12px; }
+    .sheet-hint svg { flex: none; width: 11px; height: 11px; color: var(--blue); }
+    .sheet-footer { display: flex; gap: 7px; margin-top: 11px; }
+    .sheet-footer button { flex: 1; min-height: 38px; border-radius: 11px; font-size: 11px; font-weight: 650; }
+    .sheet-footer .secondary { border: 1px solid var(--line); background: var(--paper); color: var(--ink); }
+    .sheet-footer .primary { border: 0; background: var(--blue); color: #fff; }
+
+    /* 05/06/07 参数页 */
+    .form-card { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); }
+    .form-row { display: flex; align-items: center; gap: 8px; }
+    .form-row .field-label { flex: none; width: 58px; margin: 0; color: var(--muted); font-size: 8.8px; font-weight: 600; }
+    .input.compact { min-height: 34px; flex: 1; padding: 0 9px; border-radius: 9px; font-size: 10px; }
+    .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+    .field-grid .field-label { margin-bottom: 4px; }
+    .field-note { margin: -1px 1px 0; color: var(--muted); font-size: 7.9px; line-height: 11px; }
+    .choice-row { display: flex; flex-wrap: wrap; gap: 5px; }
+    .choice { padding: 7px 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); color: var(--muted); font-size: 8.7px; line-height: 11px; font-weight: 600; white-space: nowrap; }
+    .choice.active { border-color: #b6cce2; background: var(--blue-soft); color: var(--blue-deep); }
+    .asset-row { display: flex; align-items: center; gap: 8px; padding: 7px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); }
+    .asset-thumb { flex: none; position: relative; width: 40px; height: 40px; overflow: hidden; border: 1px solid #d7dfe8; border-radius: 8px; background: #e8edf4; }
+    .asset-thumb::before { content: ""; position: absolute; inset: 8px 7px; border-radius: 3px; background: #fff; box-shadow: 0 1px 3px rgba(34,48,71,.12); }
+    .asset-thumb::after { content: ""; position: absolute; right: 10px; bottom: 10px; left: 10px; height: 7px; border-radius: 99px; background: var(--blue); opacity: .85; }
+    .asset-row-copy { flex: 1; min-width: 0; }
+    .asset-row-copy b { display: block; overflow: hidden; font-size: 9px; line-height: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .asset-row-copy small { display: block; margin-top: 1px; color: var(--muted); font-size: 7.6px; line-height: 10px; }
+    .mini-action { flex: none; padding: 5px 7px; border-radius: 7px; background: var(--blue-soft); color: var(--blue-deep); font-size: 7.6px; font-weight: 650; white-space: nowrap; }
+    .slider-wrap { display: flex; align-items: center; gap: 7px; }
+    .slider { position: relative; flex: 1; height: 4px; border-radius: 99px; background: #dce4ee; }
+    .slider::before { content: ""; display: block; width: 90%; height: 100%; border-radius: inherit; background: var(--blue); }
+    .slider::after { content: ""; position: absolute; top: -5px; left: calc(90% - 7px); width: 14px; height: 14px; border: 2px solid var(--blue); border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(34,48,71,.12); }
+    .slider-value { flex: none; min-width: 26px; color: var(--blue-deep); font-size: 9px; font-weight: 700; text-align: right; }
+    .delete-link { display: flex; align-items: center; justify-content: center; min-height: 27px; color: var(--red); font-size: 9px; font-weight: 650; }
+    .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .mode { padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+    .mode.active { border-color: #a9c1da; background: var(--blue-soft); }
+    .mode b { display: block; font-size: 9.4px; line-height: 12px; font-weight: 650; }
+    .mode small { display: block; margin-top: 2px; color: var(--muted); font-size: 7.5px; line-height: 10px; }
+    .mini-list { display: flex; flex-direction: column; gap: 4px; }
+    .mini-step { display: flex; align-items: center; gap: 6px; min-height: 27px; padding: 4px 6px; border-radius: 8px; background: var(--soft); }
+    .mini-step .dot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--blue); }
+    .mini-step span { flex: 1; overflow: hidden; font-size: 8.5px; line-height: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    .mini-step small { flex: none; color: var(--muted); font-size: 7.5px; }
+    .branch-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .branch-card { padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+    .branch-card b { display: flex; align-items: center; gap: 4px; font-size: 8.8px; line-height: 12px; font-weight: 650; }
+    .branch-card b::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--blue); }
+    .branch-card small { display: block; margin-top: 3px; color: var(--muted); font-size: 7.5px; line-height: 10px; }
+
+    /* 08 图片素材 */
+    .search { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); color: var(--muted); font-size: 8.8px; }
+    .search svg { width: 12px; height: 12px; }
+    .asset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 8px; overflow: hidden; }
+    .asset-tile { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+    .asset-tile.selected { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue) inset; }
+    .asset-tile.selected::after { content: "✓"; position: absolute; top: 5px; right: 5px; display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; background: var(--blue); color: #fff; font-size: 9px; font-weight: 700; box-shadow: 0 1px 3px rgba(34,48,71,.2); }
+    .asset-visual { position: relative; height: 60px; overflow: hidden; background: #e8edf4; }
+    .asset-visual::before { content: ""; position: absolute; inset: 12px 12px 10px; border-radius: 4px; background: #fff; box-shadow: 0 2px 5px rgba(34,48,71,.1); }
+    .asset-visual::after { content: ""; position: absolute; right: 20px; bottom: 17px; left: 20px; height: 8px; border-radius: 99px; background: var(--blue); opacity: .85; }
+    .asset-visual.green::after { background: var(--green); }
+    .asset-visual.sand::after { background: #c49a4d; }
+    .asset-visual.red::after { background: var(--red); }
+    .asset-visual.gray::after { background: #8a98a8; }
+    .asset-caption { display: flex; align-items: center; gap: 3px; padding: 5px 6px; }
+    .asset-caption span { flex: 1; overflow: hidden; font-size: 7.8px; line-height: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+    .asset-caption svg { width: 10px; height: 10px; color: var(--blue); }
+    .import-tile { display: flex; grid-column: 1 / -1; align-items: center; justify-content: center; gap: 5px; min-height: 38px; border: 1px dashed #c3cfdb; border-radius: 9px; background: rgba(53,102,160,.035); color: var(--blue); font-size: 8.6px; font-weight: 650; }
+    .import-tile svg { width: 12px; height: 12px; }
+
+    /* 设计说明 */
+    .spec { margin-top: 42px; padding: 28px; border: 1px solid var(--line); border-radius: 28px; background: rgba(255,255,255,.7); }
+    .spec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+    .spec-head h2 { margin-top: 6px; font-size: 25px; line-height: 30px; letter-spacing: -.04em; }
+    .spec-head p { max-width: 560px; margin-top: 7px; color: var(--muted); font-size: 11px; line-height: 18px; }
+    .spec-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 20px; }
+    .spec-card { padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); }
+    .spec-card h3 { font-size: 11px; line-height: 16px; font-weight: 700; }
+    .spec-card p { margin-top: 6px; color: var(--muted); font-size: 9.5px; line-height: 16px; }
+    .spec-card b { color: var(--ink); font-weight: 650; }
+    .swatches { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+    .swatch { display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--muted); font-size: 8px; }
+    .swatch i { width: 10px; height: 10px; border-radius: 3px; background: var(--swatch); }
+    .coverage { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+    .coverage span { padding: 4px 6px; border-radius: 6px; background: var(--green-soft); color: var(--green); font-size: 8px; font-weight: 650; }
+    .coverage span.later { background: var(--soft-2); color: var(--muted); }
+    .footnote { margin-top: 18px; color: var(--muted); font-size: 9.5px; line-height: 16px; }
+
+    @media (max-width: 1320px) {
+      .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .hero-tags { max-width: 240px; }
+    }
+    @media (max-width: 900px) {
+      .page { padding: 30px 18px 60px; }
+      .masthead { flex-direction: column; gap: 18px; }
+      .brand-lockup { width: 100%; }
+      .brand-lockup > div { flex: 1; }
+      .lede { max-width: 100%; }
+      .hero-tags { justify-content: flex-start; max-width: none; padding-top: 0; }
+      .board { grid-template-columns: 1fr; }
+      .spec-grid { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 480px) {
+      .page { padding-inline: 10px; }
+      .brand-lockup > img { width: 54px; height: 54px; }
+      .screen-card { padding: 12px 10px 12px; border-radius: 22px; }
+      .phone { height: 780px; border-width: 5px; border-radius: 30px; }
+      .spec { padding: 18px; }
+      .spec-grid { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { scroll-behavior: auto !important; transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.3" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-flow" viewBox="0 0 24 24"><path d="M4 6h6M14 6h6M7 6v5a3 3 0 0 0 3 3h4a3 3 0 0 1 3 3v1M4 18h6"/><circle cx="17" cy="6" r="2"/><circle cx="7" cy="18" r="2"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 24 24"><path d="M4 9a8 8 0 0 1 13-4l3 3M20 3v5h-5M20 15a8 8 0 0 1-13 4l-3-3M4 21v-5h5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="M4 17l5-5 4 4 2-2 5 4"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M12 6v13M8 19h8"/></symbol>
+    <symbol id="i-wait" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 1.5"/></symbol>
+    <symbol id="i-click" viewBox="0 0 24 24"><path d="M5 4l6 15 2.5-5.5L19 11z"/><path d="M16 4l1.2 2.8L20 8l-2.8 1.2L16 12l-1.2-2.8L12 8l2.8-1.2z"/></symbol>
+    <symbol id="i-swipe" viewBox="0 0 24 24"><path d="M5 17l14-10M6 7l-1 5 5-1M18 17l1-5-5 1"/></symbol>
+    <symbol id="i-log" viewBox="0 0 24 24"><path d="M5 4h9l5 5v11H5zM14 4v6h5M8 13h8M8 17h5"/></symbol>
+    <symbol id="i-condition" viewBox="0 0 24 24"><path d="M12 3v5M12 16v5M5 12h5M14 12h5"/><circle cx="12" cy="12" r="4"/></symbol>
+    <symbol id="i-sequence" viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h14"/></symbol>
+    <symbol id="i-anchor" viewBox="0 0 24 24"><circle cx="12" cy="6" r="2"/><path d="M12 8v11M7 13H4a8 8 0 0 0 16 0h-3"/></symbol>
+    <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 3l9 17H3z"/><path d="M12 9v5M12 17h.01"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol>
+    <symbol id="i-repeat-click" viewBox="0 0 24 24"><path d="M5 4l5 12 2-4 4-2z"/><path d="M17 15l3 3M18 21l2-2"/></symbol>
+    <symbol id="i-multi" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+  </svg>
+
+  <main class="page">
+    <header class="masthead">
+      <div class="brand-lockup">
+        <img src="branding/brand-mark.svg" alt="雕雕助手">
+        <div>
+          <p class="eyebrow">雕雕助手 · ANDROID</p>
+          <h1>流程编辑器</h1>
+          <p class="lede">把 Web 端的拖拽画布，收进 App 的步骤大纲。手机端完成常用流程的查看、编排、参数修改和保存；复杂画布与共享模板继续留在 Web。</p>
+        </div>
+      </div>
+      <div class="hero-tags" aria-label="设计稿标签">
+        <span class="tag">原生大纲编辑</span>
+        <span class="tag sand">雾蓝暖白</span>
+        <span class="tag green">MVP 设计稿</span>
+      </div>
+    </header>
+
+    <nav class="screen-index" aria-label="页面索引">
+      <a href="#detail"><b>01</b>任务详情</a>
+      <a href="#create"><b>02</b>新建流程</a>
+      <a href="#outline"><b>03</b>流程编辑</a>
+      <a href="#library"><b>04</b>模块库</a>
+      <a href="#image-params"><b>05</b>找图参数</a>
+      <a href="#loop-params"><b>06</b>循环参数</a>
+      <a href="#condition-params"><b>07</b>条件参数</a>
+      <a href="#assets"><b>08</b>素材选择</a>
+    </nav>
+
+    <section class="board" aria-label="流程编辑器页面设计">
+
+      <!-- 01 任务详情 -->
+      <article class="screen-card" id="detail">
+        <header class="screen-head">
+          <span class="screen-num">01</span>
+          <div><h2>任务详情 · 流程任务</h2><p>把“编辑流程”放回主路径</p></div>
+        </header>
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="status-icons"><i class="wifi"></i><i class="signal"></i><i class="battery"></i></span></div>
+          <div class="app">
+            <header class="appbar">
+              <span class="back"><svg aria-hidden="true"><use href="#i-back"/></svg></span>
+              <div class="appbar-copy"><h3>任务详情</h3><p>流程任务 · 最近运行成功</p></div>
+              <span class="more"><svg aria-hidden="true"><use href="#i-more"/></svg></span>
+            </header>
+            <main class="content">
+              <div class="task-hero">
+                <span class="task-avatar"><svg aria-hidden="true"><use href="#i-flow"/></svg></span>
+                <div class="task-hero-copy"><h4>每日签到</h4><p>可视化流程任务</p></div>
+                <span class="badge">流程任务</span>
+              </div>
+              <div class="stats">
+                <div class="stat"><b>未设置</b><small>定时运行</small></div>
+                <div class="stat"><b>1 次</b><small>每次执行</small></div>
+                <div class="stat"><b>12.4 s</b><small>最近耗时</small></div>
+              </div>
+              <p class="section-title">编辑与执行</p>
+              <div class="card">
+                <div class="row primary">
+                  <span class="icon-box"><svg aria-hidden="true"><use href="#i-flow"/></svg></span>
+                  <span class="row-copy"><b>编辑流程</b><small>步骤树 · 参数与素材</small></span>
+                  <span class="inline-action">进入</span>
+                </div>
+                <div class="row">
+                  <span class="icon-box sand"><svg aria-hidden="true"><use href="#i-code"/></svg></span>
+                  <span class="row-copy"><b>编辑脚本</b><small>task.js · 保存后转为普通任务</small></span>
+                  <svg class="chevron" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </div>
+                <div class="row">
+                  <span class="icon-box green"><svg aria-hidden="true"><use href="#i-loop"/></svg></span>
+                  <span class="row-copy"><b>循环执行</b><small>1 次 · 间隔 3 秒</small></span>
+                  <svg class="chevron" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </div>
+              </div>
+              <div class="notice sand">
+                <svg aria-hidden="true"><use href="#i-info"/></svg>
+                <span>直接修改流程生成的脚本，会删除流程源文件并转为普通任务，且不可逆。</span>
+              </div>
+              <p class="section-title">素材与记录</p>
+              <div class="card">
+                <div class="row">
+                  <span class="icon-box"><svg aria-hidden="true"><use href="#i-image"/></svg></span>
+                  <span class="row-copy"><b>素材管理</b><small>预览、裁剪与整理任务图片</small></span>
+                  <svg class="chevron" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </div>
+                <div class="row">
+                  <span class="icon-box"><svg aria-hidden="true"><use href="#i-log"/></svg></span>
+                  <span class="row-copy"><b>运行历史</b><small>查看每次运行结果与耗时</small></span>
+                  <svg class="chevron" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </div>
+              </div>
+            </main>
+            <div class="gesturebar" aria-hidden="true"></div>
+          </div>
+        </div>
+        <p class="screen-note"><b>层级调整：</b>编辑流程成为主操作；脚本编辑保留在下方，并用提示说明转换代价。</p>
+      </article>
+
+      <!-- 02 新建流程 -->
+      <article class="screen-card" id="create">
+        <header class="screen-head">
+          <span class="screen-num">02</span>
+          <div><h2>新建任务 · 可视化流程</h2><p>恢复 App 内创建，创建后直接进入编辑</p></div>
+        </header>
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="status-icons"><i class="wifi"></i><i class="signal"></i><i class="battery"></i></span></div>
+          <div class="app">
+            <header class="appbar">
+              <span class="back"><svg aria-hidden="true"><use href="#i-back"/></svg></span>
+              <div class="appbar-copy"><h3>新建任务</h3><p>把重复动作，变成一个任务</p></div>
+            </header>
+            <main class="content">
+              <div>
+                <label class="field-label">任务名称</label>
+                <div class="input">每日签到</div>
+                <p class="field-note" style="margin-top:5px">使用易于辨认的名称，最多 50 个字符。</p>
+              </div>
+              <p class="section-title">从一个模板开始</p>
+              <div class="template-list">
+                <div class="template">
+                  <span class="radio"></span>
+                  <span class="icon-box"><svg aria-hidden="true"><use href="#i-code"/></svg></span>
+                  <span class="template-copy"><b>空白</b><small>从一段基础脚本自由开始</small></span>
+                </div>
+                <div class="template">
+                  <span class="radio"></span>
+                  <span class="icon-box green"><svg aria-hidden="true"><use href="#i-check"/></svg></span>
+                  <span class="template-copy"><b>签到模板</b><small>常用的点击与等待示例</small></span>
+                </div>
+                <div class="template">
+                  <span class="radio"></span>
+                  <span class="icon-box sand"><svg aria-hidden="true"><use href="#i-image"/></svg></span>
+                  <span class="template-copy"><b>找图演示</b><small>学习图片识别和自动点击</small></span>
+                </div>
+                <div class="template active">
+                  <span class="radio"></span>
+                  <span class="icon-box"><svg aria-hidden="true"><use href="#i-flow"/></svg></span>
+                  <span class="template-copy"><b>可视化流程</b><small>用步骤树编排点击、找图和条件</small></span>
+                  <span class="badge">推荐</span>
+                </div>
+              </div>
+              <div class="notice">
+                <svg aria-hidden="true"><use href="#i-info"/></svg>
+                <span>创建后会直接进入流程编辑器，点击“添加步骤”开始编排。</span>
+              </div>
+            </main>
+            <div class="footer"><button type="button" class="primary-btn">创建任务</button></div>
+            <div class="gesturebar" aria-hidden="true"></div>
+          </div>
+        </div>
+        <p class="screen-note"><b>创建路径：</b>选中“可视化流程”后直接进入编辑器，减少一次详情页跳转。</p>
+      </article>
+
+      <!-- 03 流程编辑 -->
+      <article class="screen-card" id="outline">
+        <header class="screen-head">
+          <span class="screen-num">03</span>
+          <div><h2>流程编辑 · 大纲视图</h2><p>用缩进、编号和容器标签表达执行顺序</p></div>
+        </header>
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="status-icons"><i class="wifi"></i><i class="signal"></i><i class="battery"></i></span></div>
+          <div class="app">
+            <header class="appbar">
+              <span class="back"><svg aria-hidden="true"><use href="#i-back"/></svg></span>
+              <div class="appbar-copy"><h3>流程编辑</h3><p>每日签到 · 有未保存修改</p></div>
+              <span class="appbar-action">保存</span>
+            </header>
+            <main class="content tight">
+              <div class="flow-meta">
+                <span>12 个步骤 · 3 个容器</span>
+                <span class="badge green">未运行</span>
+              </div>
+              <div class="flow-list">
+                <div class="step">
+                  <div class="step-rail"><b>1</b></div>
+                  <div class="step-main">
+                    <span class="step-icon"><svg aria-hidden="true"><use href="#i-click"/></svg></span>
+                    <span class="step-copy"><span class="step-title"><b>点击 · 打开应用</b></span><span class="step-sub">X 540 · Y 1180 · 按下 50 ms</span></span>
+                    <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                  </div>
+                </div>
+                <div class="step">
+                  <div class="step-rail"><b>2</b></div>
+                  <div class="step-main container-main">
+                    <span class="step-icon green"><svg aria-hidden="true"><use href="#i-sequence"/></svg></span>
+                    <span class="step-copy"><span class="step-title"><b>顺序组 · 登录检查</b></span><span class="step-sub">1 个动作 · 按序执行</span></span>
+                    <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                  </div>
+                </div>
+                <div class="container-body" style="margin-top:-1px; margin-bottom:1px">
+                  <div class="step" style="margin-left:-22px">
+                    <div class="step-rail"></div>
+                    <div class="step-main">
+                      <span class="step-icon"><svg aria-hidden="true"><use href="#i-wait"/></svg></span>
+                      <span class="step-copy"><span class="step-title"><b>等待 · 页面加载</b></span><span class="step-sub">800 ms</span></span>
+                      <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                    </div>
+                  </div>
+                </div>
+                <div class="step">
+                  <div class="step-rail"><b>3</b></div>
+                  <div class="step-main container-main">
+                    <span class="step-icon"><svg aria-hidden="true"><use href="#i-loop"/></svg></span>
+                    <span class="step-copy"><span class="step-title"><b>循环 · 每日签到</b></span><span class="step-sub">固定 5 次 · 轮间隔 300 ms</span></span>
+                    <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                  </div>
+                </div>
+                <div class="container-body" style="margin-top:-1px; margin-bottom:1px">
+                  <div class="step" style="margin-left:-22px">
+                    <div class="step-rail"></div>
+                    <div class="step-main">
+                      <span class="step-icon"><svg aria-hidden="true"><use href="#i-image"/></svg></span>
+                      <span class="step-copy"><span class="step-title"><b>找图 · 签到按钮</b></span><span class="step-sub">命中后点击 · 阈值 90%</span></span>
+                      <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                    </div>
+                  </div>
+                  <div class="step" style="margin-left:-22px">
+                    <div class="step-rail"></div>
+                    <div class="step-main">
+                      <span class="step-icon"><svg aria-hidden="true"><use href="#i-wait"/></svg></span>
+                      <span class="step-copy"><span class="step-title"><b>等待 · 签到动画</b></span><span class="step-sub">1200 ms</span></span>
+                      <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                    </div>
+                  </div>
+                  <div class="step" style="margin-left:-22px">
+                    <div class="step-rail"></div>
+                    <div class="step-main container-main">
+                      <span class="step-icon sand"><svg aria-hidden="true"><use href="#i-condition"/></svg></span>
+                      <span class="step-copy"><span class="step-title"><b>条件分支 · 签到成功</b></span><span class="step-sub">图片存在 · 成功提示</span></span>
+                      <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                    </div>
+                  </div>
+                  <div class="branch-label">如果</div>
+                  <div class="step" style="margin-left:-7px">
+                    <div class="step-rail"></div>
+                    <div class="step-main">
+                      <span class="step-icon green"><svg aria-hidden="true"><use href="#i-log"/></svg></span>
+                      <span class="step-copy"><span class="step-title"><b>日志 · 签到成功</b></span><span class="step-sub">输出运行信息</span></span>
+                      <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                    </div>
+                  </div>
+                  <div class="branch-label">否则</div>
+                  <div class="step" style="margin-left:-7px">
+                    <div class="step-rail"></div>
+                    <div class="step-main">
+                      <span class="step-icon red"><svg aria-hidden="true"><use href="#i-stop"/></svg></span>
+                      <span class="step-copy"><span class="step-title"><b>停止运行 · 签到失败</b></span><span class="step-sub">终止后续任务</span></span>
+                      <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                    </div>
+                  </div>
+                </div>
+                <div class="step">
+                  <div class="step-rail"><b>4</b></div>
+                  <div class="step-main">
+                    <span class="step-icon green"><svg aria-hidden="true"><use href="#i-log"/></svg></span>
+                    <span class="step-copy"><span class="step-title"><b>日志 · 流程完成</b></span><span class="step-sub">输出运行信息</span></span>
+                    <span class="step-tools"><span class="switch on"></span><span class="dots"><svg aria-hidden="true"><use href="#i-more"/></svg></span></span>
+                  </div>
+                </div>
+                <div class="insert"><svg aria-hidden="true"><use href="#i-plus"/></svg>添加步骤</div>
+              </div>
+            </main>
+            <div class="gesturebar" aria-hidden="true"></div>
+          </div>
+        </div>
+        <p class="screen-note"><b>编辑方式：</b>不做自由拖拽；用编号表达顺序，用容器标签表达层级，右侧菜单负责移动、复制和删除。</p>
+      </article>
+
+      <!-- 04 模块库 -->
+      <article class="screen-card" id="library">
+        <header class="screen-head">
+          <span class="screen-num">04</span>
+          <div><h2>模块库 · 底部弹层</h2><p>插入目标始终可见，不合法模块直接禁用</p></div>
+        </header>
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="status-icons"><i class="wifi"></i><i class="signal"></i><i class="battery"></i></span></div>
+          <div class="app">
+            <header class="appbar">
+              <span class="back"><svg aria-hidden="true"><use href="#i-back"/></svg></span>
+              <div class="appbar-copy"><h3>流程编辑</h3><p>每日签到 · 有未保存修改</p></div>
+              <span class="appbar-action">保存</span>
+            </header>
+            <main class="content tight">
+              <div class="flow-meta"><span>12 个步骤 · 3 个容器</span><span class="badge green">未运行</span></div>
+              <div class="flow-list">
+                <div class="step"><div class="step-rail"><b>1</b></div><div class="step-main"><span class="step-icon"><svg aria-hidden="true"><use href="#i-click"/></svg></span><span class="step-copy"><span class="step-title"><b>点击 · 打开应用</b></span><span class="step-sub">X 540 · Y 1180</span></span><span class="step-tools"><span class="switch on"></span></span></div></div>
+                <div class="step"><div class="step-rail"><b>2</b></div><div class="step-main container-main"><span class="step-icon"><svg aria-hidden="true"><use href="#i-loop"/></svg></span><span class="step-copy"><span class="step-title"><b>循环 · 每日签到</b></span><span class="step-sub">固定 5 次</span></span><span class="step-tools"><span class="switch on"></span></span></div></div>
+                <div class="container-body">
+                  <div class="step" style="margin-left:-22px"><div class="step-rail"></div><div class="step-main"><span class="step-icon"><svg aria-hidden="true"><use href="#i-image"/></svg></span><span class="step-copy"><span class="step-title"><b>找图 · 签到按钮</b></span><span class="step-sub">命中后点击 · 90%</span></span></div></div>
+                  <div class="step" style="margin-left:-22px"><div class="step-rail"></div><div class="step-main"><span class="step-icon"><svg aria-hidden="true"><use href="#i-wait"/></svg></span><span class="step-copy"><span class="step-title"><b>等待 · 签到动画</b></span><span class="step-sub">1200 ms</span></span></div></div>
+                  <div class="insert" style="margin-left:-7px"><svg aria-hidden="true"><use href="#i-plus"/></svg>插入到循环体末尾</div>
+                </div>
+                <div class="step"><div class="step-rail"><b>3</b></div><div class="step-main"><span class="step-icon green"><svg aria-hidden="true"><use href="#i-log"/></svg></span><span class="step-copy"><span class="step-title"><b>日志 · 流程完成</b></span><span class="step-sub">输出运行信息</span></span></div></div>
+              </div>
+            </main>
+          </div>
+          <div class="scrim"></div>
+          <section class="sheet" aria-label="模块库">
+            <span class="grabber"></span>
+            <header class="sheet-head">
+              <div class="sheet-head-copy"><h3>添加步骤</h3><p>插入到 · 循环体末尾</p></div>
+              <span class="close" aria-label="关闭">×</span>
+            </header>
+            <div class="chips" role="tablist" aria-label="模块分类">
+              <span class="chip active">常用动作</span>
+              <span class="chip">流程控制</span>
+              <span class="chip">屏幕识别</span>
+            </div>
+            <div class="module-grid">
+              <div class="module"><span class="icon-box"><svg aria-hidden="true"><use href="#i-click"/></svg></span><span class="module-copy"><b>点击</b><small>坐标操作</small></span></div>
+              <div class="module"><span class="icon-box"><svg aria-hidden="true"><use href="#i-swipe"/></svg></span><span class="module-copy"><b>滑动</b><small>起点与终点</small></span></div>
+              <div class="module"><span class="icon-box"><svg aria-hidden="true"><use href="#i-wait"/></svg></span><span class="module-copy"><b>等待</b><small>设置停留时间</small></span></div>
+              <div class="module"><span class="icon-box green"><svg aria-hidden="true"><use href="#i-log"/></svg></span><span class="module-copy"><b>日志</b><small>输出运行信息</small></span></div>
+              <div class="module"><span class="icon-box sand"><svg aria-hidden="true"><use href="#i-repeat-click"/></svg></span><span class="module-copy"><b>连续点击</b><small>同一位置点多次</small></span></div>
+              <div class="module disabled"><span class="icon-box"><svg aria-hidden="true"><use href="#i-anchor"/></svg></span><span class="module-copy"><b>锚点</b><small>仅主流程顶层</small></span></div>
+            </div>
+            <p class="sheet-hint"><svg aria-hidden="true"><use href="#i-info"/></svg><span>点击模块即可插入；当前插入位置不支持锚点，已置灰。</span></p>
+          </section>
+        </div>
+        <p class="screen-note"><b>上下文规则：</b>插入目标显示在标题下；锚点/异常兜底、循环控制等模块按当前位置实时启用或禁用。</p>
+      </article>
+
+      <!-- 05 找图参数 -->
+      <article class="screen-card" id="image-params">
+        <header class="screen-head">
+          <span class="screen-num">05</span>
+          <div><h2>步骤参数 · 找图</h2><p>素材、阈值、等待和失败去向在同一页完成</p></div>
+        </header>
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="status-icons"><i class="wifi"></i><i class="signal"></i><i class="battery"></i></span></div>
+          <div class="app">
+            <header class="appbar">
+              <span class="back"><svg aria-hidden="true"><use href="#i-back"/></svg></span>
+              <div class="appbar-copy"><h3>步骤参数</h3><p>找图 · 签到按钮</p></div>
+              <span class="appbar-action quiet">完成</span>
+            </header>
+            <main class="content tight">
+              <div class="form-card">
+                <div class="form-row"><span class="field-label">步骤名称</span><span class="input compact">签到按钮</span></div>
+                <div class="form-row"><span class="field-label">启用此步骤</span><span style="flex:1"></span><span class="switch on"></span></div>
+              </div>
+              <p class="section-title">识别内容</p>
+              <div class="form-card">
+                <div class="asset-row">
+                  <span class="asset-thumb"></span>
+                  <span class="asset-row-copy"><b>signin_button.png</b><small>240 × 88 · 当前任务素材</small></span>
+                  <span class="mini-action">更换</span>
+                </div>
+                <div><span class="field-label">匹配阈值</span><span class="slider-wrap"><span class="slider"></span><span class="slider-value">90%</span></span></div>
+                <div><span class="field-label">识别区域</span><span class="input compact muted">[0, 0, 1080, 1920]</span></div>
+              </div>
+              <p class="section-title">等待与重试</p>
+              <div class="form-card">
+                <div class="field-grid">
+                  <div><span class="field-label">最长等待 ms</span><span class="input compact">5000</span></div>
+                  <div><span class="field-label">轮询间隔 ms</span><span class="input compact">300</span></div>
+                </div>
+                <div class="field-grid">
+                  <div><span class="field-label">失败重试</span><span class="input compact">0 次</span></div>
+                  <div><span class="field-label">重试间隔 ms</span><span class="input compact">500</span></div>
+                </div>
+              </div>
+              <p class="section-title">命中后</p>
+              <div class="form-card">
+                <div class="choice-row"><span class="choice active">仅识别</span><span class="choice">点击命中位置</span></div>
+              </div>
+              <p class="section-title">未命中时</p>
+              <div class="form-card">
+                <div class="choice-row"><span class="choice active">停止报错</span><span class="choice">继续下一步</span><span class="choice">记录跳过</span></div>
+              </div>
+              <div class="delete-link">删除此步骤</div>
+            </main>
+            <div class="gesturebar" aria-hidden="true"></div>
+          </div>
+        </div>
+        <p class="screen-note"><b>表单密度：</b>两列数字字段减少纵向滚动；“仅识别 / 点击命中位置”沿用 Web 的明确选择。</p>
+      </article>
+
+      <!-- 06 循环参数 -->
+      <article class="screen-card" id="loop-params">
+        <header class="screen-head">
+          <span class="screen-num">06</span>
+          <div><h2>步骤参数 · 循环</h2><p>四种循环模式共用一套参数页</p></div>
+        </header>
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="status-icons"><i class="wifi"></i><i class="signal"></i><i class="battery"></i></span></div>
+          <div class="app">
+            <header class="appbar">
+              <span class="back"><svg aria-hidden="true"><use href="#i-back"/></svg></span>
+              <div class="appbar-copy"><h3>步骤参数</h3><p>循环 · 每日签到</p></div>
+              <span class="appbar-action quiet">完成</span>
+            </header>
+            <main class="content tight">
+              <p class="section-title">循环方式</p>
+              <div class="mode-grid">
+                <div class="mode active"><b>固定次数</b><small>重复指定次数后结束</small></div>
+                <div class="mode"><b>条件成立时</b><small>每轮开始前检查条件</small></div>
+                <div class="mode"><b>直到满足</b><small>满足条件后退出循环</small></div>
+                <div class="mode"><b>持续循环</b><small>直到跳出或手动停止</small></div>
+              </div>
+              <p class="section-title">运行参数</p>
+              <div class="form-card">
+                <div class="field-grid">
+                  <div><span class="field-label">重复次数</span><span class="input compact">5</span></div>
+                  <div><span class="field-label">轮间隔 ms</span><span class="input compact">300</span></div>
+                </div>
+                <div class="field-grid">
+                  <div><span class="field-label">最多执行次数</span><span class="input compact muted">0 · 不限制</span></div>
+                  <div><span class="field-label">最长时长 ms</span><span class="input compact muted">0 · 不限制</span></div>
+                </div>
+                <p class="field-note">条件循环可设置上限，避免条件一直不满足导致任务无法结束。</p>
+              </div>
+              <p class="section-title">循环体</p>
+              <div class="form-card">
+                <div class="mini-list">
+                  <div class="mini-step"><span class="dot"></span><span>找图 · 签到按钮</span><small>命中后点击</small></div>
+                  <div class="mini-step"><span class="dot"></span><span>等待 · 签到动画</span><small>1200 ms</small></div>
+                  <div class="mini-step"><span class="dot"></span><span>条件分支 · 签到成功</span><small>如果 / 否则</small></div>
+                </div>
+                <div class="notice"><svg aria-hidden="true"><use href="#i-info"/></svg><span>循环体不能为空；保存时会编译校验。</span></div>
+              </div>
+              <div class="delete-link">删除循环</div>
+            </main>
+            <div class="gesturebar" aria-hidden="true"></div>
+          </div>
+        </div>
+        <p class="screen-note"><b>模式切换：</b>切换循环方式时保留已填的次数、间隔和条件，避免重复输入。</p>
+      </article>
+
+      <!-- 07 条件参数 -->
+      <article class="screen-card" id="condition-params">
+        <header class="screen-head">
+          <span class="screen-num">07</span>
+          <div><h2>步骤参数 · 条件分支</h2><p>图片/文字条件与分支步骤入口</p></div>
+        </header>
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="status-icons"><i class="wifi"></i><i class="signal"></i><i class="battery"></i></span></div>
+          <div class="app">
+            <header class="appbar">
+              <span class="back"><svg aria-hidden="true"><use href="#i-back"/></svg></span>
+              <div class="appbar-copy"><h3>步骤参数</h3><p>条件分支 · 签到成功</p></div>
+              <span class="appbar-action quiet">完成</span>
+            </header>
+            <main class="content tight">
+              <p class="section-title">条件组合</p>
+              <div class="form-card">
+                <div class="choice-row"><span class="choice active">单个</span><span class="choice">全部满足</span><span class="choice">任一满足</span><span class="choice">条件不满足</span></div>
+              </div>
+              <p class="section-title">检测方式</p>
+              <div class="form-card">
+                <div class="choice-row"><span class="choice active">图片存在</span><span class="choice">文字存在</span></div>
+                <div class="asset-row">
+                  <span class="asset-thumb"></span>
+                  <span class="asset-row-copy"><b>signin_success.png</b><small>成功提示 · 当前任务素材</small></span>
+                  <span class="mini-action">更换</span>
+                </div>
+                <div><span class="field-label">匹配阈值</span><span class="slider-wrap"><span class="slider"></span><span class="slider-value">90%</span></span></div>
+              </div>
+              <div class="form-card">
+                <div class="form-row"><span class="field-label">第二项条件</span><span class="row-copy"><small>组合为“全部满足”或“任一满足”时可用</small></span><span class="mini-action">添加</span></div>
+              </div>
+              <p class="section-title">分支步骤</p>
+              <div class="form-card">
+                <div class="branch-cards">
+                  <div class="branch-card"><b>如果</b><small>2 个步骤 · 日志、等待</small></div>
+                  <div class="branch-card"><b>否则</b><small>1 个步骤 · 停止运行</small></div>
+                </div>
+                <p class="field-note">进入分支后，在大纲中继续添加或调整步骤。</p>
+              </div>
+              <div class="delete-link">删除条件分支</div>
+            </main>
+            <div class="gesturebar" aria-hidden="true"></div>
+          </div>
+        </div>
+        <p class="screen-note"><b>可读性：</b>把“组合方式 / 检测方式 / 第二项”拆成短区块，避免长表单堆叠。</p>
+      </article>
+
+      <!-- 08 素材选择 -->
+      <article class="screen-card" id="assets">
+        <header class="screen-head">
+          <span class="screen-num">08</span>
+          <div><h2>选择图片素材</h2><p>复用任务素材，也支持从相册导入</p></div>
+        </header>
+        <div class="phone">
+          <div class="statusbar"><span>9:41</span><span class="status-icons"><i class="wifi"></i><i class="signal"></i><i class="battery"></i></span></div>
+          <div class="app">
+            <header class="appbar">
+              <span class="back"><svg aria-hidden="true"><use href="#i-back"/></svg></span>
+              <div class="appbar-copy"><h3>步骤参数</h3><p>找图 · 签到按钮</p></div>
+              <span class="appbar-action quiet">完成</span>
+            </header>
+            <main class="content tight">
+              <div class="form-card">
+                <div class="form-row"><span class="field-label">图片素材</span><span class="asset-row" style="flex:1;padding:5px"><span class="asset-thumb" style="width:34px;height:34px"></span><span class="asset-row-copy"><b>signin_button.png</b><small>已选择</small></span></span></div>
+              </div>
+              <p class="section-title">识别内容</p>
+              <div class="form-card">
+                <div><span class="field-label">匹配阈值</span><span class="slider-wrap"><span class="slider"></span><span class="slider-value">90%</span></span></div>
+                <div><span class="field-label">识别区域</span><span class="input compact muted">[0, 0, 1080, 1920]</span></div>
+              </div>
+            </main>
+          </div>
+          <div class="scrim"></div>
+          <section class="sheet" aria-label="选择图片素材">
+            <span class="grabber"></span>
+            <header class="sheet-head">
+              <div class="sheet-head-copy"><h3>选择图片素材</h3><p>当前任务 · images/ · 6 张</p></div>
+              <span class="close" aria-label="关闭">×</span>
+            </header>
+            <div class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><span>搜索素材名称</span></div>
+            <div class="asset-grid">
+              <div class="asset-tile selected">
+                <div class="asset-visual"></div>
+                <div class="asset-caption"><span>签到按钮</span></div>
+              </div>
+              <div class="asset-tile">
+                <div class="asset-visual red"></div>
+                <div class="asset-caption"><span>弹窗关闭</span></div>
+              </div>
+              <div class="asset-tile">
+                <div class="asset-visual green"></div>
+                <div class="asset-caption"><span>成功提示</span></div>
+              </div>
+              <div class="asset-tile">
+                <div class="asset-visual sand"></div>
+                <div class="asset-caption"><span>登录按钮</span></div>
+              </div>
+              <div class="asset-tile">
+                <div class="asset-visual gray"></div>
+                <div class="asset-caption"><span>首页图标</span></div>
+              </div>
+              <div class="asset-tile">
+                <div class="asset-visual red"></div>
+                <div class="asset-caption"><span>重试按钮</span></div>
+              </div>
+              <div class="import-tile"><svg aria-hidden="true"><use href="#i-plus"/></svg>从相册导入</div>
+            </div>
+            <div class="sheet-footer">
+              <button type="button" class="secondary">取消</button>
+              <button type="button" class="primary">使用所选图片</button>
+            </div>
+          </section>
+        </div>
+        <p class="screen-note"><b>素材闭环：</b>选择、预览、导入都在当前任务内完成；重命名或删除仍沿用现有素材管理规则。</p>
+      </article>
+
+    </section>
+
+    <section class="spec" id="spec" aria-labelledby="spec-title">
+      <header class="spec-head">
+        <div>
+          <p class="eyebrow">DESIGN NOTES</p>
+          <h2 id="spec-title">这套设计稿怎么落地</h2>
+          <p>以当前 App 的 390 dp 宽度和雾蓝暖白色板为基准。设计稿只覆盖原生流程编辑 MVP，不改变 Web 画布、运行引擎和现有任务目录格式。</p>
+        </div>
+      </header>
+      <div class="spec-grid">
+        <article class="spec-card">
+          <h3>结构</h3>
+          <p>步骤树用<b>编号 + 缩进 + 容器标签</b>表达顺序，避免手机上的无限画布。排序通过右侧菜单的上移、下移和“移动到容器”完成。</p>
+        </article>
+        <article class="spec-card">
+          <h3>状态</h3>
+          <p>覆盖<b>运行中只读、未保存返回、Web 并发修改、未知模块只读、缺失素材提示、空流程</b>。运行中保存按钮直接禁用，不做二次弹窗。</p>
+        </article>
+        <article class="spec-card">
+          <h3>组件</h3>
+          <p>页面边距 15–18 dp，卡片圆角 14–16 dp，步骤卡片最小高度 44 dp；主按钮使用雾蓝，危险操作只用红色文字，不放大面积红底。</p>
+        </article>
+        <article class="spec-card">
+          <h3>边界</h3>
+          <p>App 负责常用流程；Web 继续负责画布、共享模板、发布市场。脚本任务不能反向转流程，流程脚本修改仍会提示不可逆转换。</p>
+        </article>
+      </div>
+      <div class="swatches" aria-label="色彩样本">
+        <span class="swatch"><i style="--swatch:#3566a0"></i>主色 #3566A0</span>
+        <span class="swatch"><i style="--swatch:#223047"></i>标题 #223047</span>
+        <span class="swatch"><i style="--swatch:#faf9f6"></i>底色 #FAF9F6</span>
+        <span class="swatch"><i style="--swatch:#edf2f8"></i>淡雾蓝 #EDF2F8</span>
+        <span class="swatch"><i style="--swatch:#ebd9b4"></i>沙色 #EBD9B4</span>
+        <span class="swatch"><i style="--swatch:#36735b"></i>成功 #36735B</span>
+        <span class="swatch"><i style="--swatch:#ae4647"></i>错误 #AE4647</span>
+      </div>
+      <div class="coverage" aria-label="MVP 覆盖范围">
+        <span>点击</span><span>滑动</span><span>等待</span><span>日志</span><span>连续点击</span>
+        <span>顺序组</span><span>循环</span><span>条件分支</span><span>找图</span><span>找字</span>
+        <span>等图点击</span><span>等待条件</span><span>多图匹配</span><span>锚点</span><span>异常兜底</span>
+        <span class="later">图片分支 · 后续</span><span class="later">弹窗清理 · 后续</span><span class="later">等待稳定 · 后续</span>
+      </div>
+      <p class="footnote">说明：本页是 HTML 设计稿，不修改 Android 源码，也不代表功能已实现。示例任务、素材和运行数据均为演示内容。</p>
+    </section>
+  </main>
+</body>
+</html>

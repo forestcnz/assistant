@@ -320,12 +320,25 @@ fun ChoiceCard(title: String, description: String, selected: Boolean, enabled: B
     }
 }
 
+/** 底部弹层统一使用更薄的拖拽手柄；Material 默认手柄的上下留白过大。 */
+@Composable
+fun AppSheetDragHandle() {
+    Box(
+        Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 2.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(Modifier.size(width = 34.dp, height = 4.dp)
+            .background(Color(0xFFD8DFE8), RoundedCornerShape(99.dp)))
+    }
+}
+
 /** 底部操作面板：替代系统 AlertDialog，统一标题、列表行、圆角与背景。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActionSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.background,
         shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+        dragHandle = { AppSheetDragHandle() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 18.dp)) {
             Text(title, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
@@ -484,6 +497,7 @@ fun ConfirmActionSheet(title: String, message: String, confirmLabel: String, onD
     cancelLabel: String = "取消", enabled: Boolean = true, content: @Composable ColumnScope.() -> Unit = {}) {
     ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() },
         containerColor = MaterialTheme.colorScheme.background, shape = RoundedCornerShape(topStart = 25.dp, topEnd = 25.dp),
+        dragHandle = { AppSheetDragHandle() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 23.dp).verticalScroll(rememberScrollState())) {
             Text(title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)

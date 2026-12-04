@@ -42,6 +42,16 @@ internal fun MainActivity.editTask(name: String) {
         .putExtra(ScriptEditorActivity.EXTRA_ERROR_MSG, err?.message))
 }
 
+/** 流程任务的主编辑入口：打开原生步骤编辑器。 */
+internal fun MainActivity.editFlow(name: String) {
+    if (!com.forest.android.assistant.core.flow.FlowCompiler.isVisual(this, name)) {
+        Toast.makeText(this, "这个任务已不是流程任务", Toast.LENGTH_SHORT).show()
+        return
+    }
+    startActivity(Intent(this, FlowEditorActivity::class.java)
+        .putExtra(FlowEditorActivity.EXTRA_TASK, name))
+}
+
 internal fun MainActivity.editHistoryError(taskName: String, entry: RunHistory.Entry) {
     val source = listOfNotNull(entry.message, entry.stack).joinToString("\n")
     val line = Regex("task\\.js:(\\d+)(?::\\d+)?").find(source)?.groupValues?.get(1)?.toIntOrNull() ?: 0

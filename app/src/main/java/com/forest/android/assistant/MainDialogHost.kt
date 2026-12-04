@@ -62,10 +62,12 @@ internal fun MainActivity.MainDialogHost() {
                     Toast.makeText(this, "创建失败：名称非法或已存在", Toast.LENGTH_SHORT).show()
                 } else {
                     showCreateDialog = false
-                    menuTask = created.name
-                    Toast.makeText(this, "已创建「" + created.name + "」（" + scaffold.label + "）", Toast.LENGTH_SHORT).show()
-                    ScriptRunner.appendLog("已创建任务: " + created.name + "（脚手架：" + scaffold.label + "）")
                     tasks = TaskManager.listTasks(this)
+                    taskMetadataVersion++
+                    ScriptRunner.appendLog("已创建任务: " + created.name + "（脚手架：" + scaffold.label + "）")
+                    Toast.makeText(this, "已创建「" + created.name + "」", Toast.LENGTH_SHORT).show()
+                    // 可视化流程创建后直接进入步骤编辑器，减少一次详情页跳转。
+                    if (scaffold == TaskManager.Scaffold.VISUAL) editFlow(created.name) else menuTask = created.name
                 }
             }
         )
@@ -75,6 +77,9 @@ internal fun MainActivity.MainDialogHost() {
         TaskMenuDialog(
             taskName = name,
             onDismiss = { menuTask = null },
+            onEditFlow = {
+                editFlow(name)
+            },
             onEditScript = {
                 editTask(name)
             },

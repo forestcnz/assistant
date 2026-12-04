@@ -254,7 +254,7 @@ class ScriptEditorActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            "当前为流程任务。修改并确认保存后，将转为普通脚本任务。",
+                            "当前为流程任务。修改并确认保存后，将转为普通脚本任务，且不可逆。",
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
