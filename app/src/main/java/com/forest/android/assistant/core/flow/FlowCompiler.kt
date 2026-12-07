@@ -162,6 +162,23 @@ function __flowImage(path, timeoutMs, intervalMs, options) {
     if (!template) return null;
     return waitImage(template, timeoutMs / 1000, intervalMs / 1000, options);
 }
+/** 近中心找图：轮询截图，命中多个时取离屏幕中心最近的一个。 */
+function __flowImageNearCenter(path, timeoutMs, intervalMs, options) {
+    if (!requestScreenCapture()) throw __flowFatal('截屏不可用');
+    var template = __flowTemplates[path];
+    if (!template) return null;
+    var deadline = __flowNow() + timeoutMs;
+    while (true) {
+        var shot = captureScreen();
+        if (!shot) throw Error('截图失败');
+        var point = null;
+        try { point = images.findImageNearCenter(shot, template, options); }
+        finally { images.release(shot); }
+        if (point) return point;
+        if (__flowNow() >= deadline) return null;
+        sleep(intervalMs);
+    }
+}
 function __flowText(text, options) {
     if (!requestScreenCapture()) throw __flowFatal('截屏不可用');
     if (options.match === 'exact') {
@@ -499,13 +516,18 @@ function __flowMain() {
                 }
                 "wait" -> out.append(pad).append("sleep(${number(properties, "duration", 1000)});\n")
                 "log" -> out.append(pad).append("log(${quoted(properties.optString("text"))});\n")
-                "image", "text" -> {
-                    val expression = if (type == "image") imageSearch(properties, templates) else textSearch(properties)
+                "image", "imageNearCenter", "text" -> {
+                    val expression = when (type) {
+                        "image" -> imageSearch(properties, templates)
+                        "imageNearCenter" -> imageNearCenterSearch(properties, templates)
+                        else -> textSearch(properties)
+                    }
                     val clickEnabled = properties.optString("onMatch", "recognize") == "click"
                     val missPlan = failurePlan(properties, "onMiss", "continue", anchors)
                     val clickPlan = failurePlan(properties, "failure", "stop", anchors)
-                    val x = if (type == "image") "$variable.x" else "$variable.centerX()"
-                    val y = if (type == "image") "$variable.y" else "$variable.centerY()"
+                    val pointLike = type == "image" || type == "imageNearCenter"
+                    val x = if (pointLike) "$variable.x" else "$variable.centerX()"
+                    val y = if (pointLike) "$variable.y" else "$variable.centerY()"
                     val retries = retriesOf(properties)
                     if (retries > 0) {
                         if (clickEnabled) out.append(pad).append("var ${variable}_found = false;\n")
@@ -993,7 +1015,7 @@ function __flowMain() {
                 val secondary = node.optString("secondKind", props?.optString("secondKind") ?: "")
                 listOfNotNull(node, props).forEach { fields ->
                     if (type in setOf(
-                            "image", "waitImageAppear", "waitImageGone", "waitClick", "waitEvent", "switchCase"
+                            "image", "imageNearCenter", "waitImageAppear", "waitImageGone", "waitClick", "waitEvent", "switchCase"
                         )) replace(fields, "asset")
                     if (type == "multiImage" || type == "dialogClear") {
                         fields.optJSONArray("images")?.let { images ->
@@ -1054,6 +1076,17 @@ function __flowMain() {
         val threshold = node.optDouble("threshold", 0.9)
         require(threshold.isFinite() && threshold in 0.0..1.0) { "找图阈值不合法" }
         return "__flowImage(${quoted(path)}, $timeout, $interval, { threshold: $threshold${region(node)} })"
+    }
+
+    /** 近中心找图：多个命中时由 images.findImageNearCenter 取离屏幕中心最近的一个。 */
+    private fun imageNearCenterSearch(node: JSONObject, templates: MutableSet<String>): String {
+        val path = imagePath(node.getString("asset")).also { templates.add(it) }
+        val timeout = number(node, "timeout", 5000)
+        val interval = number(node, "poll", 300)
+        require(timeout > 0 && interval >= 50) { "找图等待参数不合法" }
+        val threshold = node.optDouble("threshold", 0.9)
+        require(threshold.isFinite() && threshold in 0.0..1.0) { "找图阈值不合法" }
+        return "__flowImageNearCenter(${quoted(path)}, $timeout, $interval, { threshold: $threshold${region(node)} })"
     }
 
     private fun multiImageEntries(node: JSONObject, templates: MutableSet<String>): String {

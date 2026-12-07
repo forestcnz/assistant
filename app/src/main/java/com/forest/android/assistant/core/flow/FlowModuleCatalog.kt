@@ -43,6 +43,7 @@ object FlowModuleCatalog {
         Definition("stop", "stop", null, "停止运行", "终止后续任务", Category.CONTROL),
 
         Definition("image", "image", null, "找图", "匹配图片并返回位置", Category.SCREEN),
+        Definition("imageNearCenter", "imageNearCenter", null, "找图（近中心）", "多个命中时取最靠近屏幕中心的一个", Category.SCREEN),
         Definition("waitClick", "waitClick", null, "等图点击", "图片出现后点击", Category.SCREEN),
         Definition("text", "text", null, "找字", "匹配文字并返回位置", Category.SCREEN),
         Definition("waitCondition", "waitCondition", null, "等待条件成立", "条件满足后继续", Category.SCREEN),
@@ -82,11 +83,11 @@ object FlowModuleCatalog {
                 node.put("then", JSONArray())
                 node.put("else", JSONArray())
             }
-            "image", "waitImageAppear", "waitImageGone" -> {
+            "image", "imageNearCenter", "waitImageAppear", "waitImageGone" -> {
                 props.put("asset", "").put("threshold", 0.9)
-                    .put("timeout", if (definition.type == "image") 5000 else 10000)
+                    .put("timeout", if (definition.type == "image" || definition.type == "imageNearCenter") 5000 else 10000)
                     .put("poll", 300)
-                if (definition.type == "image") {
+                if (definition.type == "image" || definition.type == "imageNearCenter") {
                     props.put("onMatch", "recognize").put("onMiss", "continue").put("region", "")
                 } else {
                     props.put("region", "").put("onTimeout", "stop")
@@ -181,6 +182,8 @@ object FlowModuleCatalog {
             "waitCondition" -> conditionSummary(props) + " · 超时 ${props.optInt("timeout", 10000)} ms"
             "image" -> imageLabel(props.optString("asset")) + " · " +
                 if (props.optString("onMatch", "recognize") == "click") "命中后点击" else "仅识别"
+            "imageNearCenter" -> imageLabel(props.optString("asset")) + " · 取离屏幕中心最近 · " +
+                if (props.optString("onMatch", "recognize") == "click") "命中后点击" else "仅识别"
             "text" -> "查找「${props.optString("text").ifBlank { "未填写" }}」 · " +
                 if (props.optString("onMatch", "recognize") == "click") "命中后点击" else "仅识别"
             "waitImageAppear" -> imageLabel(props.optString("asset")) + " · 出现后继续"
@@ -219,7 +222,7 @@ object FlowModuleCatalog {
     fun supported(type: String): Boolean = type in setOf(
         "click", "swipe", "wait", "log", "repeatClick", "sequence", "repeat", "condition",
         "break", "continue", "endRound", "stop", "anchor", "onError",
-        "image", "text", "waitCondition", "waitImageAppear", "waitImageGone", "waitClick", "multiImage"
+        "image", "imageNearCenter", "text", "waitCondition", "waitImageAppear", "waitImageGone", "waitClick", "multiImage"
     )
 
     fun conditionSummary(props: JSONObject): String {

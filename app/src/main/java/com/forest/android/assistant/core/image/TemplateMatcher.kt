@@ -43,6 +43,8 @@ internal object TemplateMatcher {
         /** 日志回调：命中写 D（调试），未命中写 W（警告） */
         logger: ((Char, String) -> Unit)? = null,
         screenLevelProvider: ((Int) -> Gray)? = null,
+        /** 粗搜保留的候选数；<= 0 时按 max 自动计算 */
+        coarseLimit: Int = 0,
         /** 模板来源名称（文件名），仅用于日志 */
         tplName: String? = null,
         /** 汇总回调：命中列表与最高分候选（含坐标），供调用方统一出日志 */
@@ -73,7 +75,8 @@ internal object TemplateMatcher {
         val coarseRegion = Rect(0, 0, cs.w, cs.h)
         // 粗筛用平均绝对差而非 NCC：降采样会抹平细笔画特征，NCC 在此阶段会把
         // 大片纯色区域误判为高分（实测真实位置排名可掉到数万名之后），MAD 则稳定居首。
-        val coarse = scanCoarseByMad(cs, ct, coarseRegion, limit = max(16, max * 8))
+        val coarse = scanCoarseByMad(cs, ct, coarseRegion,
+            limit = if (coarseLimit > 0) coarseLimit else max(16, max * 8))
         val candidates = refine(grayScreen, grayTpl, tplStats, coarse, scale,
             localRegion, prepared, screenLevelProvider)
         // 最高分候选：同时用于日志与失败判定

@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -26,6 +28,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 截屏前台服务：持有 MediaProjection，通过 VirtualDisplay + ImageReader 持续取帧。
@@ -52,6 +55,45 @@ class ScreenCaptureService : Service() {
     private var width = 0
     @Volatile
     private var height = 0
+
+    /** 最近一帧的到达时间（uptimeMillis）；0 表示当前没有帧 */
+    @Volatile
+    private var lastFrameAt = 0L
+
+    /** 虚拟屏是否已被系统停止；停止后只能结束本次投影会话 */
+    @Volatile
+    private var displayStopped = false
+
+    /** 上次重建输出的时间，用于限制自愈频率 */
+    @Volatile
+    private var lastRefreshAt = 0L
+
+    /** release() 重入保护：projection.stop() 可能再次触发 onStop */
+    @Volatile
+    private var releasing = false
+
+    /** 亮屏/解锁广播接收器：部分设备息屏后虚拟屏不会自动恢复出帧 */
+    @Volatile
+    private var screenReceiver: BroadcastReceiver? = null
+
+    /** 虚拟屏状态回调：暂停/恢复/停止都会影响是否还有新帧 */
+    private val displayCallback = object : VirtualDisplay.Callback() {
+        override fun onPaused() {
+            // 主动 setSurface(null) 也会触发该回调，这里只记录状态，恢复由亮屏广播/截图侧处理
+            Log.i(TAG, "虚拟屏已暂停")
+        }
+
+        override fun onResumed() {
+            Log.i(TAG, "虚拟屏已恢复")
+        }
+
+        override fun onStopped() {
+            displayStopped = true
+            Log.w(TAG, "虚拟屏已被系统停止")
+            // 停止的虚拟屏不能再用 resize/setSurface 恢复，只能结束本次投影会话
+            handler?.post { invalidateSession("虚拟屏已被系统停止") }
+        }
+    }
 
     companion object {
         private const val TAG = "ScriptJs"
@@ -98,6 +140,46 @@ class ScreenCaptureService : Service() {
         /** 等待时间戳晚于 [uptimeMs] 的新帧到达；超时或投影未就绪返回 false。 */
         fun awaitFrameAfter(uptimeMs: Long, timeoutMs: Long): Boolean =
             instance?.awaitFrame(maxOf(uptimeMs, readyAtMillis + FRESH_DELAY_MS), timeoutMs) ?: false
+
+        /** 最近一帧的到达时间（uptimeMillis）；0 表示当前没有帧 */
+        fun lastFrameUptime(): Long = instance?.lastFrameAt ?: 0L
+
+        /** 最近一帧的帧龄（毫秒）；没有帧时返回 Long.MAX_VALUE */
+        fun frameAgeMs(): Long {
+            val at = lastFrameUptime()
+            if (at <= 0L) return Long.MAX_VALUE
+            return (android.os.SystemClock.uptimeMillis() - at).coerceAtLeast(0L)
+        }
+
+        /**
+         * 重新挂载输出 surface：用于截图等待新帧超时或长时间空闲后的自愈。
+         * 返回 true 表示已执行重建（不代表一定等到了新帧）。
+         */
+        fun refreshSurface(): Boolean {
+            val service = instance ?: return false
+            val h = service.handler ?: return false
+            // 主线程不能阻塞等待重建完成，直接放弃自愈，避免 ANR
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return false
+            val now = android.os.SystemClock.uptimeMillis()
+            // 同一秒内不重复重建，避免脚本轮询时反复重建输出
+            if (now - service.lastRefreshAt < 1000L) return false
+            val latch = CountDownLatch(1)
+            val done = AtomicBoolean(false)
+            h.post {
+                try {
+                    service.rebuildDisplay(force = true)
+                    done.set(true)
+                } finally {
+                    latch.countDown()
+                }
+            }
+            return try {
+                latch.await(1, TimeUnit.SECONDS) && done.get()
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+        }
 
         /**
          * 只裁出指定区域的新帧：直接从 ImageReader 原始帧按行取像素，
@@ -222,8 +304,7 @@ class ScreenCaptureService : Service() {
             mp.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     Log.i(TAG, "MediaProjection 已停止")
-                    release()
-                    stopSelf()
+                    invalidateSession("MediaProjection 已停止")
                 }
             }, h)
 
@@ -238,17 +319,21 @@ class ScreenCaptureService : Service() {
                 resources.displayMetrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.surface,
-                null,
+                displayCallback,
                 h
             )
             instance = this
             readyAtMillis = android.os.SystemClock.uptimeMillis()
+            lastFrameAt = 0L
+            displayStopped = false
 
             // 记录建屏时的屏幕方向，并监听旋转：横屏游戏等场景下方向变化时重建虚拟屏，
-            // 否则截屏 buffer 固定为授权时的方向，画面被旋转 90°，找图匹配不上、点击坐标也不对
+            // 否则截屏 buffer 固定为授权时的方向，画面被旋转 90°，找图匹配不上、点击坐标也不对。
+            // 必须先注册监听（其中初始化 displayManager）再读取方向，否则 rotation 恒为 0。
+            registerRotationListener(h)
             rotation = displayManager?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation
                 ?: android.view.Surface.ROTATION_0
-            registerRotationListener(h)
+            registerScreenReceiver()
 
             signalReady(true)
             Log.i(TAG, "截屏服务就绪: ${width}x$height rotation=$rotation")
@@ -269,51 +354,87 @@ class ScreenCaptureService : Service() {
             override fun onDisplayChanged(displayId: Int) {
                 if (displayId != android.view.Display.DEFAULT_DISPLAY) return
                 val newRotation = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation ?: return
-                if (newRotation != rotation) h.post { rebuildDisplay() }
+                if (newRotation != rotation) {
+                    h.post { rebuildDisplay() }
+                    return
+                }
+                // 分辨率/尺寸变化（分屏、折叠屏、显示大小调整）没有旋转变化，也要重建输出
+                val size = readScreenSize()
+                if (size.first != width || size.second != height) h.post { rebuildDisplay(force = true) }
             }
         }
         displayListener = listener
         dm.registerDisplayListener(listener, h)
     }
 
+    /** 动态注册亮屏/解锁广播：部分设备息屏后虚拟屏不会自动恢复出帧，需要主动重挂 surface。 */
+    private fun registerScreenReceiver() {
+        if (screenReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        Log.i(TAG, "屏幕已点亮，重新挂载截屏输出")
+                        handler?.post { rebuildDisplay(force = true) }
+                    }
+                }
+            }
+        }
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            screenReceiver = receiver
+        } catch (e: Exception) {
+            Log.w(TAG, "注册亮屏广播失败: ${e.message}")
+        }
+    }
+
     /**
-     * 屏幕旋转后重建虚拟屏：按新方向重新读取宽高（宽高对调），
-     * 复用同一个 MediaProjection（授权令牌只能用一次，不能重新获取）。
-     * 重建后截屏方向与屏幕实时方向一致，坐标系也与无障碍点击一致。
+     * 屏幕方向/尺寸变化或 surface 停帧后重建输出：
+     * 先 detach 旧 surface 再关闭旧 ImageReader，然后按新尺寸创建 reader，
+     * 通过 [VirtualDisplay.resize] + [VirtualDisplay.setSurface] 重新挂载。
+     *
+     * Android 14+ 同一个 MediaProjection 只允许调用一次 createVirtualDisplay，
+     * 因此这里不能再新建虚拟屏；resize + setSurface 既能适配方向，也能救活停帧的管线。
      */
-    private fun rebuildDisplay() {
-        val mp = projection ?: return
-        val dm = displayManager ?: return
-        val newRotation = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation ?: return
-        if (newRotation == rotation) return
+    private fun rebuildDisplay(force: Boolean = false) {
+        val display = virtualDisplay ?: return
+        if (displayStopped) {
+            invalidateSession("虚拟屏已停止")
+            return
+        }
+        val newRotation = displayManager?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation
+            ?: rotation
+        if (!force && newRotation == rotation) return
         rotation = newRotation
+        lastRefreshAt = android.os.SystemClock.uptimeMillis()
         try {
             val size = readScreenSize()
+            // 关键顺序：先摘 surface，再关 ImageReader。反过来会让生产者的 BufferQueue 卡死，
+            // 之后 onImageAvailable 不再触发（Android 14+ 旋转后尤其明显）。
+            display.setSurface(null)
             synchronized(frames) {
                 frames.clear()
+                imageReader?.setOnImageAvailableListener(null, null)
                 imageReader?.close()
                 imageReader = null
+                lastFrameAt = 0L
                 readyAtMillis = android.os.SystemClock.uptimeMillis()
             }
-            virtualDisplay?.release()
             width = size.first
             height = size.second
             val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
             imageReader = reader
             reader.setOnImageAvailableListener({ r -> consumeLatest(r) }, handler)
-            virtualDisplay = mp.createVirtualDisplay(
-                "script-capture",
-                width,
-                height,
-                resources.displayMetrics.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader.surface,
-                null,
-                handler
-            )
-            Log.i(TAG, "屏幕方向变更，虚拟屏已重建: ${width}x$height rotation=$rotation")
+            display.resize(width, height, resources.displayMetrics.densityDpi)
+            display.setSurface(reader.surface)
+            Log.i(TAG, "截屏输出已重建: ${width}x$height rotation=$rotation")
         } catch (e: Exception) {
-            Log.w(TAG, "重建虚拟屏失败: ${e.message}")
+            Log.w(TAG, "重建截屏输出失败: ${e.message}")
+            invalidateSession("重建截屏输出失败")
         }
     }
 
@@ -322,7 +443,9 @@ class ScreenCaptureService : Service() {
         if (reader !== imageReader) return@synchronized
         try {
             val image = reader.acquireLatestImage() ?: return@synchronized
-            frames.replace(image, android.os.SystemClock.uptimeMillis())
+            val now = android.os.SystemClock.uptimeMillis()
+            lastFrameAt = now
+            frames.replace(image, now)
         } catch (e: Exception) {
             Log.w(TAG, "取帧失败: ${e.message}")
         }
@@ -402,39 +525,61 @@ class ScreenCaptureService : Service() {
         }
     }
 
+    /** 投影/虚拟屏已失效：释放资源并通知等待方，下次截图会重新申请授权。 */
+    private fun invalidateSession(reason: String) {
+        Log.w(TAG, "截屏会话失效：$reason")
+        release()
+        signalReady(false)
+        stopSelf()
+    }
+
     private fun release() {
-        // 注销屏幕方向监听，避免持有已销毁服务的引用
+        // 防止 projection.stop() 再次触发 onStop 造成递归
+        if (releasing) return
+        releasing = true
         try {
-            displayListener?.let { displayManager?.unregisterDisplayListener(it) }
-        } catch (_: Exception) {
-        }
-        displayListener = null
-        displayManager = null
-        try {
-            virtualDisplay?.release()
-        } catch (_: Exception) {
-        }
-        try {
-            synchronized(frames) {
-                frames.clear()
-                imageReader?.close()
-                imageReader = null
+            // 注销屏幕方向与亮屏监听，避免持有已销毁服务的引用
+            try {
+                displayListener?.let { displayManager?.unregisterDisplayListener(it) }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
+            displayListener = null
+            displayManager = null
+            try {
+                screenReceiver?.let { unregisterReceiver(it) }
+            } catch (_: Exception) {
+            }
+            screenReceiver = null
+            try {
+                virtualDisplay?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                synchronized(frames) {
+                    frames.clear()
+                    imageReader?.close()
+                    imageReader = null
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                projection?.stop()
+            } catch (_: Exception) {
+            }
+            virtualDisplay = null
+            imageReader = null
+            projection = null
+            instance = null
+            ready = false
+            readyAtMillis = 0
+            lastFrameAt = 0L
+            displayStopped = false
+            thread?.quitSafely()
+            thread = null
+            handler = null
+        } finally {
+            releasing = false
         }
-        try {
-            projection?.stop()
-        } catch (_: Exception) {
-        }
-        virtualDisplay = null
-        imageReader = null
-        projection = null
-        instance = null
-        ready = false
-        readyAtMillis = 0
-        thread?.quitSafely()
-        thread = null
-        handler = null
     }
 
     override fun onDestroy() {

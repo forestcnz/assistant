@@ -68,6 +68,12 @@ object ApiDocs {
             "按图片内容轮廓匹配，支持 options.scales，返回匹配中心 Point"
         ),
         Item(
+            "images.findImageNearCenter", "images.findImageNearCenter(img, tpl, options?)",
+            "images.findImageNearCenter(captureScreen(), \"images/btn.png\", { threshold: 0.9 })",
+            "多个命中达到阈值时返回离屏幕中心最近的一个（不按分数排序），返回 Point/null",
+            "findImageNearCenter(img: ImageRef, tpl: ImageRef | string, options?: FindImageOptions): Point | null;"
+        ),
+        Item(
             "images.findAllImages", "images.findAllImages(img, tpl, options?)",
             "images.findAllImages(captureScreen(), \"images/btn.png\", { threshold: 0.9, max: 5 })",
             "全部匹配位置（相邻聚合）"

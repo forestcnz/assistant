@@ -355,7 +355,7 @@ body.dragging-module .drop-zone::after { color: var(--orange); }
 .node-symbol { width: 32px; height: 32px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 9px; background: var(--blue-soft); color: var(--blue); }
 .node-symbol.repeat { background: var(--green-soft); color: var(--green); }
 .node-symbol.condition { background: var(--purple-soft); color: var(--purple); }
-.node-symbol.image, .node-symbol.text { background: var(--orange-soft); color: var(--orange-dark); }
+.node-symbol.image, .node-symbol.imageNearCenter, .node-symbol.text { background: var(--orange-soft); color: var(--orange-dark); }
 .node-symbol.imageSwitch, .node-symbol.switchCase { background: var(--purple-soft); color: var(--purple); }
 .node-symbol.waitClick, .node-symbol.waitStable, .node-symbol.dialogClear, .node-symbol.waitEvent { background: var(--orange-soft); color: var(--orange-dark); }
 .node-symbol.repeatClick { background: var(--green-soft); color: var(--green); }

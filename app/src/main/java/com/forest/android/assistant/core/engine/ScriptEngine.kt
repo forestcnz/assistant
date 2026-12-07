@@ -567,6 +567,14 @@ object ScriptEngine {
             val region = regionOf(args, 3)
             ImageApi.findImage(imageId, tplId, threshold, region, scalesOf(args, 7))?.let { pt(it) }
         }
+        guard("__img_find_center") { args ->
+            val imageId = (args.getOrNull(0) as? Number)?.toInt() ?: return@guard null
+            val tplId = resolveTemplate(args.getOrNull(1)) ?: return@guard null
+            val threshold = (args.getOrNull(2) as? Number)?.toDouble() ?: return@guard null
+            val region = regionOf(args, 3)
+            ImageApi.findImageNearCenter(imageId, tplId, threshold, region, scalesOf(args, 7))
+                ?.let { pt(it) }
+        }
         guard("__img_find_all") { args ->
             val imageId = (args.getOrNull(0) as? Number)?.toInt() ?: return@guard emptyList<Any>()
             val tplId = resolveTemplate(args.getOrNull(1)) ?: return@guard emptyList<Any>()
@@ -849,6 +857,12 @@ var images = {
     findImage: function(img, tpl, options) {
         var r = __regionArgs(options);
         return __pt(__img_find(__img(img), __tplRef(tpl), __opt(options, 'threshold', 0.9),
+            r[0], r[1], r[2], r[3], __opt(options, 'scales', [1])));
+    },
+    // 多个命中达到阈值时，返回离屏幕中心最近的一个（不按分数排序）
+    findImageNearCenter: function(img, tpl, options) {
+        var r = __regionArgs(options);
+        return __pt(__img_find_center(__img(img), __tplRef(tpl), __opt(options, 'threshold', 0.9),
             r[0], r[1], r[2], r[3], __opt(options, 'scales', [1])));
     },
     findAllImages: function(img, tpl, options) {

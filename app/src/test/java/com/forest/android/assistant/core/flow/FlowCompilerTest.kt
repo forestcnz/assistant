@@ -40,8 +40,24 @@ class FlowCompilerTest {
     }
 
     @Test
-    fun compilesAnyAndAllMultiImageMatching() {
-        val images = JSONArray()
+    fun compilesNearCenterImageSearch() {
+        val script = FlowCompiler.compile(document(
+            node("center", "imageNearCenter", JSONObject()
+                .put("asset", "button.png").put("threshold", 0.88)
+                .put("timeout", 6000).put("poll", 250)
+                .put("region", "[10,20,300,400]")
+                .put("onMatch", "click").put("onMiss", "continue").put("failure", "stop"))
+        ))
+
+        assertTrue(script.contains(
+            "__flowImageNearCenter(\"images/button.png\", 6000, 250, { threshold: 0.88, region: [10, 20, 300, 400] })"
+        ))
+        assertTrue(script.contains("click(__flow_center.x, __flow_center.y)"))
+        assertTrue(script.contains("function __flowImageNearCenter("))
+    }
+
+    @Test
+    fun compilesAnyAndAllMultiImageMatching() {        val images = JSONArray()
             .put(JSONObject().put("asset", "a.png").put("threshold", 0.8))
             .put(JSONObject().put("asset", "images/b.png").put("threshold", 0.95))
         val script = FlowCompiler.compile(document(

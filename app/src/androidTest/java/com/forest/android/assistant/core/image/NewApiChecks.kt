@@ -77,6 +77,19 @@ object NewApiChecks {
                 check(details.length === 2 && details[0].x !== details[1].x,
                     "matchTemplate 应返回两个不同位置");
 
+                // ---- images.findImageNearCenter：多命中时取离屏幕中心最近的一个 ----
+                var near = images.findImageNearCenter(shot, batch.images.red, { threshold: 0.9 });
+                check(near !== null, "findImageNearCenter 应命中");
+                check(near.x === 500 && near.y === 55,
+                    "findImageNearCenter 应返回更靠近屏幕中心的右侧红块，实际 (" + near.x + "," + near.y + ")");
+                var nearRegion = images.findImageNearCenter(shot, batch.images.red, {
+                    threshold: 0.9, region: [0, 0, 200, 200]
+                });
+                check(nearRegion !== null && nearRegion.x === 60,
+                    "findImageNearCenter 应支持 region");
+                check(images.findImageNearCenter(0, batch.images.red) === null,
+                    "无效图片应返回 null");
+
                 // ---- 通用截图等待与整组重试 ----
                 var screenWait = waitScreen(function(frame, state) {
                     check(state.attempts === 1, "waitScreen 状态应记录当前轮次");

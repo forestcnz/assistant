@@ -41,6 +41,9 @@ object ImageApi {
     private val screenGrays = ScreenGrayCache()
     private val nextId = AtomicInteger(1)
 
+    /** 近中心找图最多保留的命中候选数，避免为了“全部命中”把精搜候选放大到影响性能 */
+    private const val NEAR_CENTER_CANDIDATES = 64
+
     /** 存入图片句柄；[name] 用于日志中显示来源（文件名或“屏幕截图”） */
     fun storeImage(bitmap: Bitmap, name: String = "截图"): Int =
         nextId.getAndIncrement().also {
@@ -238,6 +241,45 @@ object ImageApi {
         region: IntArray? = null,
         scales: List<Double> = listOf(1.0)
     ): Point? = findMatches(imageId, tplId, threshold, region, 1, scales).firstOrNull()?.let { Point(it.x, it.y) }
+
+    /**
+     * 找图：多个命中达到阈值时，不按分数排序，返回离大图中心最近的一个。
+     * 距离相同优先分数更高者；无匹配或参数无效时返回 null。
+     */
+    fun findImageNearCenter(
+        imageId: Int,
+        tplId: Int,
+        threshold: Double = 0.9,
+        region: IntArray? = null,
+        scales: List<Double> = listOf(1.0)
+    ): Point? {
+        val screen = image(imageId) ?: return null
+        // 先拿到足够多的命中再按距离挑选；不能直接让内核按分数截断。
+        val matches = findMatches(
+            imageId, tplId, threshold, region,
+            max = NEAR_CENTER_CANDIDATES,
+            scales = scales,
+            coarseLimit = NEAR_CENTER_CANDIDATES
+        )
+        if (matches.isEmpty()) return null
+        val best = closestToCenter(matches, screen.width / 2, screen.height / 2) ?: return null
+        // 多命中时额外记录最终选择，便于对照 findImage 的最高分结果
+        if (matches.size > 1) {
+            debugLogger?.invoke('D',
+                "近中心找图 共${matches.size}个命中，选择(${best.x},${best.y})=${"%.3f".format(best.score)}")
+        }
+        return Point(best.x, best.y)
+    }
+
+    /** 从命中列表中选出离指定中心最近的一个；距离相同取分数更高者。 */
+    internal fun closestToCenter(matches: List<Match>, centerX: Int, centerY: Int): Match? =
+        matches.minWithOrNull(
+            compareBy<Match> {
+                val dx = it.x - centerX
+                val dy = it.y - centerY
+                dx * dx + dy * dy
+            }.thenByDescending { it.score }.thenBy { it.y }.thenBy { it.x }
+        )
 
     /** 全部匹配位置（相邻命中已聚合），按从左到右、从上到下排序 */
     fun findAllImages(
@@ -505,7 +547,9 @@ object ImageApi {
         threshold: Double,
         region: IntArray?,
         max: Int,
-        scales: List<Double> = listOf(1.0)
+        scales: List<Double> = listOf(1.0),
+        /** 粗搜保留的候选数；<= 0 时按 max 自动计算（近中心找图需要保留更多命中） */
+        coarseLimit: Int = 0
     ): List<Match> {
         // 模板来源名（文件名），用于日志定位；未知句柄退回 id
         val tplName = imageName(tplId) ?: "image#$tplId"
@@ -585,6 +629,7 @@ object ImageApi {
             var scaleBest: Match? = null
             TemplateMatcher.find(grayScreen, prepared, threshold, max, r.left, r.top,
                 screenLevelProvider = ::screenLevel,
+                coarseLimit = coarseLimit,
                 onSummary = { summary ->
                     scaleBest = summary.best?.let {
                         Match(it.x, it.y, it.score, prepared.gray.w, prepared.gray.h)

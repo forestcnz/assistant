@@ -33,6 +33,19 @@ object ScreenCapture {
     private const val PREFS = "capture"
     private const val KEY_MODE = "mode"
 
+    /** 帧龄超过该值且屏幕亮着时，认为虚拟屏可能已停帧，先重挂 surface 再取图 */
+    private const val STALE_FRAME_MS = 1500L
+    /** 距上次取图超过该值才视为“空闲后第一次取图”，避免任务内正常间隔反复重建 */
+    private const val IDLE_REFRESH_MS = 5000L
+    /** 重挂 surface 后等待新帧的最长时间，避免静态画面额外等待太久 */
+    private const val REFRESH_WAIT_MS = 500L
+    /** 等待新帧超时后，重挂 surface 再重试的最长时间 */
+    private const val RETRY_WAIT_MS = 1000L
+
+    /** 上次截图请求时间：只有长时间空闲后的第一次取图才做停帧自愈，避免静态页面反复重建 */
+    @Volatile
+    private var lastCaptureRequestAt = 0L
+
     /** 截屏通道 */
     enum class Channel { MEDIAPROJECTION, ROOT }
 
@@ -235,21 +248,56 @@ object ScreenCapture {
 
     /** 投影通道取帧 */
     private fun captureFromProjection(timeoutMs: Long, newerThanUptimeMs: Long): Bitmap? {
-        fun frame() = if (newerThanUptimeMs > 0) ScreenCaptureService.frameAfter(newerThanUptimeMs)
-            else ScreenCaptureService.freshFrame()
-        frame()?.let { return it }
+        val now = SystemClock.uptimeMillis()
+        // 距上次截图超过一个空闲周期，视为“空闲后的第一次取图”；只有这种时候才需要做停帧自愈
+        val idleGap = lastCaptureRequestAt == 0L || now - lastCaptureRequestAt > IDLE_REFRESH_MS
+        lastCaptureRequestAt = now
+
+        // 需要“某个时间点之后”的新帧：先等；超时说明虚拟屏可能已停帧，重挂 surface 再试一次
         if (newerThanUptimeMs > 0) {
+            ScreenCaptureService.frameAfter(newerThanUptimeMs)?.let { return it }
             // 事件驱动：帧到达立即唤醒，不再每 50ms 轮询，减少录制每步的等待
             ScreenCaptureService.awaitFrameAfter(newerThanUptimeMs, timeoutMs)
-            return ScreenCaptureService.frameAfter(newerThanUptimeMs)
+            ScreenCaptureService.frameAfter(newerThanUptimeMs)?.let { return it }
+            if (ScreenCaptureService.refreshSurface()) {
+                Log.i(TAG, "等待新帧超时，已重挂截屏 surface 后重试")
+                val retryAfter = SystemClock.uptimeMillis()
+                ScreenCaptureService.awaitFrameAfter(retryAfter, minOf(timeoutMs, RETRY_WAIT_MS))
+                // 重建后第一帧可能早于 FRESH_DELAY_MS 被时间过滤掉，这里直接取最新帧兜底
+                return ScreenCaptureService.frameAfter(retryAfter) ?: ScreenCaptureService.latestFrame()
+            }
+            return null
         }
+
+        // 最新帧：长时间空闲/息屏后缓存帧可能已经过期。
+        // 屏幕亮着、帧龄过大且距上次取图较久时，先重挂 surface 强制刷新一帧，避免拿旧画面误匹配。
+        if (idleGap && screenInteractive() && ScreenCaptureService.frameAgeMs() > STALE_FRAME_MS) {
+            Log.i(TAG, "截图帧已过期，正在重挂截屏 surface")
+            if (ScreenCaptureService.refreshSurface()) {
+                val retryAfter = SystemClock.uptimeMillis()
+                ScreenCaptureService.awaitFrameAfter(retryAfter, minOf(timeoutMs, REFRESH_WAIT_MS))
+                ScreenCaptureService.frameAfter(retryAfter)?.let { return it }
+                // 重建后第一帧可能早于 FRESH_DELAY_MS 被时间过滤掉，这里直接取最新帧兜底
+                ScreenCaptureService.latestFrame()?.let { return it }
+                // 重挂后仍没有新帧，说明截屏管线已失效；返回 null 让脚本走“截图失败”分支，
+                // 避免继续拿旧画面匹配出 0.5 的假结果。
+                Log.w(TAG, "重挂截屏 surface 后仍无新帧，本次截图按失败处理")
+                return null
+            }
+        }
+        ScreenCaptureService.freshFrame()?.let { return it }
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(50)
-            frame()?.let { return it }
+            ScreenCaptureService.freshFrame()?.let { return it }
         }
         return ScreenCaptureService.latestFrame()
     }
+
+    /** 屏幕是否处于交互状态（亮屏且未锁屏）；用于判断旧帧是否可信 */
+    private fun screenInteractive(): Boolean = appContext?.let { context ->
+        (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive == true
+    } ?: false
 
     /**
      * 只截取指定区域（屏幕像素）：

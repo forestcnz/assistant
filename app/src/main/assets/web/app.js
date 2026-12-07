@@ -64,6 +64,7 @@
     ],
     screen: [
       ["image", "找图", "匹配图片，返回位置"],
+      ["imageNearCenter", "找图（近中心）", "多个命中取最靠近屏幕中心"],
       ["waitClick", "等图点击", "图片出现后点击"],
       ["text", "找字", "匹配文字，返回位置"],
       ["waitCondition", "等待条件成立", "条件满足后继续"],
@@ -690,7 +691,7 @@
       node.then = [];
       node.else = [];
     }
-    if (type === "image") {
+    if (type === "image" || type === "imageNearCenter") {
       Object.assign(node.props, {
         asset: "", threshold: 0.9, timeout: 5000, poll: 300,
         onMatch: "recognize", onMiss: "continue", region: ""
@@ -812,6 +813,7 @@
       case "wait": return `等待 ${p.duration || 1000} ms`;
       case "condition": return `${p.conditionKind === "text" ? "文字存在" : "图片存在"} · ${p.conditionValue || "未设置"}`;
       case "image": return `${p.asset || "未选择素材"} · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
+      case "imageNearCenter": return `${p.asset || "未选择素材"} · 取离屏幕中心最近 · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
       case "text": return `查找「${p.text || "未填写"}」 · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
       case "waitCondition": return `${p.conditionKind === "text" ? "文字条件" : "图片条件"} · 超时 ${p.timeout || 10000} ms`;
       case "waitImageAppear": return `${p.asset || "未选择素材"} · 出现后继续`;
@@ -880,7 +882,7 @@
   }
 
   function nodeSymbol(type) {
-    return ({ click: "⌖", swipe: "↗", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", multiImage: "▦", sequence: "≡", log: "≡", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
+    return ({ click: "⌖", swipe: "↗", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", imageNearCenter: "◎", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", multiImage: "▦", sequence: "≡", log: "≡", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
   }
 
   function listAt(parentId, slot) {
@@ -925,7 +927,7 @@
     const isContainer = ["sequence", "repeat", "condition", "imageSwitch", "onError"].includes(node.type);
     const isExpanded = expanded.has(node.id);
     const title = nodeTitle(node);
-    const asset = node.type === "image" ? (nodeProperties(node).asset || "") : "";
+    const asset = (node.type === "image" || node.type === "imageNearCenter") ? (nodeProperties(node).asset || "") : "";
     const symbol = asset
       ? `<button class="node-symbol image node-thumbnail" data-preview-asset="${esc(asset)}" title="预览 ${esc(asset)}"><img src="${esc(assetPreviewUrl(asset))}" alt="${esc(asset)}"></button>`
       : `<span class="node-symbol ${node.type}">${nodeSymbol(node.type)}</span>`;
@@ -1308,9 +1310,12 @@
       fields += numberField("轮间隔 ms", "interval", p.interval || 0);
     }
     if (node.type === "condition") fields += conditionFields(p);
-    if (node.type === "image") {
+    if (node.type === "image" || node.type === "imageNearCenter") {
       fields += assetField(p.asset || "");
       fields += thresholdField("匹配阈值 %", "threshold", p.threshold);
+      if (node.type === "imageNearCenter") {
+        fields += fieldNote("同一张图片出现多次时，取离屏幕中心最近的一个，而不是分数最高的。");
+      }
     }
     if (node.type === "text") {
       fields += textField("查找文字", "text", p.text || "");
@@ -1474,7 +1479,7 @@
       );
       fields += fieldNote("兜底步骤只在流程出错时执行，不参与正常顺序；素材缺失、截屏不可用这类错误不会触发兜底。");
     }
-    if (["image", "text"].includes(node.type)) {
+    if (["image", "imageNearCenter", "text"].includes(node.type)) {
       fields += textField("识别区域 [X,Y,宽,高]", "region", p.region || "");
       fields += fieldPair(numberField("等待超时 ms", "timeout", p.timeout || 5000), numberField("轮询间隔 ms", "poll", p.poll || 300));
       fields += retryFields(p);

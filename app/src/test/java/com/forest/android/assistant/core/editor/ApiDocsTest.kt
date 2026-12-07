@@ -20,6 +20,8 @@ class ApiDocsTest {
             "clickR" to "clickRetry",
             "images.findImageA" to "images.findImageAny",
             "findImageAny" to "images.findImageAny",
+            "images.findImageN" to "images.findImageNearCenter",
+            "findImageN" to "images.findImageNearCenter",
             "findImageP" to "images.findImagePair",
             "readAl" to "images.readAll",
             "releaseAl" to "images.releaseAll",
@@ -53,6 +55,7 @@ class ApiDocsTest {
         assertTrue("缺少 clickRetry 声明", dts.contains("declare function clickRetry("))
         // 对象成员
         assertTrue("缺少 images.findImageAny 声明", dts.contains("findImageAny: (...args: any[]) => any;"))
+        assertTrue("缺少 images.findImageNearCenter 声明", dts.contains("findImageNearCenter(img: ImageRef, tpl: ImageRef | string, options?: FindImageOptions): Point | null;"))
         assertTrue("缺少 images.findImagePair 声明", dts.contains("findImagePair(img: ImageRef, tplA: ImageRef | string, tplB: ImageRef | string, options?: FindImagePairOptions): PairMatch | null;"))
         assertTrue("缺少 images.readAll 声明", dts.contains("readAll: (...args: any[]) => any;"))
         assertTrue("缺少 images.releaseAll 声明", dts.contains("releaseAll: (...args: any[]) => any;"))

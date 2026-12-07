@@ -934,7 +934,7 @@ internal fun flowIcon(type: String): Int = when (type) {
     "sequence" -> R.drawable.ic_sequence
     "repeat" -> R.drawable.ic_loop
     "condition", "imageSwitch" -> R.drawable.ic_condition
-    "image", "switchCase" -> R.drawable.ic_image
+    "image", "imageNearCenter", "switchCase" -> R.drawable.ic_image
     "multiImage", "dialogClear" -> R.drawable.ic_multi
     "text" -> R.drawable.ic_text
     "anchor" -> R.drawable.ic_anchor

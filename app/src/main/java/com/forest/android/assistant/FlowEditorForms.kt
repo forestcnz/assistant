@@ -191,6 +191,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                         }
                     }
                     "image" -> ImageParams(node)
+                    "imageNearCenter" -> ImageParams(node, nearCenter = true)
                     "text" -> TextParams(node)
                     "waitCondition" -> WaitConditionParams(node)
                     "waitImageAppear", "waitImageGone" -> {
@@ -583,13 +584,16 @@ private fun FlowEditorActivity.RepeatParams(node: JSONObject) {
 }
 
 @Composable
-private fun FlowEditorActivity.ImageParams(node: JSONObject) {
+private fun FlowEditorActivity.ImageParams(node: JSONObject, nearCenter: Boolean = false) {
     @Suppress("UNUSED_VARIABLE") val flowTick = LocalFlowVersion.current
     val props = FlowModuleCatalog.properties(node)
     ParamSection("识别内容") {
         AssetField(node, "asset")
         ThresholdField(node)
         RegionField(node)
+        if (nearCenter) {
+            InfoNotice("同一张图片出现多次时，取离屏幕中心最近的一个，而不是分数最高的。", compact = true)
+        }
     }
     ParamSection("等待与重试") {
         FieldPair {

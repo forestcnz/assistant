@@ -14,7 +14,7 @@
 | [点击与手势](#gestures) | `click`、`clickRandom`、`clickRetry`、`longClick`、`press`、`swipe`、`swipeRandom`、`gesture`、`gestures`、`gesturesAvailable` |
 | [截图](#capture) | `requestScreenCapture`、`requestScreenCaptureAsync`、`captureScreen` |
 | [图片基础操作](#image-basics) | `images.read`、`images.readAll`、`images.save`、`images.clip`、`images.resize`、`images.pixel`、`images.width`、`images.height`、`images.release`、`images.releaseAll` |
-| [找图与找色](#image-search) | `images.findImage`、`images.findImageDetails`、`images.matchTemplate`、`images.findImageAny`、`images.findImagePair`、`images.findAllImages`、`images.existsImage`、`images.findImageInRegion`、`images.findImageWithText`、`images.findColor`、`images.findMultiColors` |
+| [找图与找色](#image-search) | `images.findImage`、`images.findImageNearCenter`、`images.findImageDetails`、`images.matchTemplate`、`images.findImageAny`、`images.findImagePair`、`images.findAllImages`、`images.existsImage`、`images.findImageInRegion`、`images.findImageWithText`、`images.findColor`、`images.findMultiColors` |
 | [轮询找图](#wait-image) | `waitImage`、`waitImageVanish`、`waitImageClick`、`waitImageAny`、`clickImageUntilGone` |
 | [颜色工具](#colors) | `colors.parseColor`、`colors.rgb`、`colors.argb`、`colors.red`、`colors.green`、`colors.blue`、`colors.alpha`、`colors.toString`、`colors.isSimilar` |
 | [OCR](#ocr) | `ocr.init`、`ocr.ready`、`ocr.recognize`、`ocr.recognizeText`、`ocr.findText`、`ocr.findTextContains`、`ocr.findTextAny`、`ocr.findAllText`、`waitText`、`waitTextAny`、`waitTextClick`、`watchText`、`OcrItem.centerX`、`OcrItem.centerY` |
@@ -812,6 +812,25 @@ try {
 
 ```javascript
 var point = images.findImage(img, tpl, { threshold: 0.92, region: [0, 500, 1080, 800] });
+if (point) click(point.x, point.y);
+```
+
+### `images.findImageNearCenter`
+
+签名：`images.findImageNearCenter(img: ImageRef, tpl: ImageRef | string, options?: FindImageOptions): Point | null`。
+
+多个命中达到阈值时，**不按分数排序**，返回中心点离传入大图中心最近的一个；距离相同时取分数更高者。适合列表或网格里有多个相同按钮、只想点最靠近屏幕中心的那个的场景。
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `img` | `ImageRef` | 是 | — | 被搜索的大图；以其宽高中心作为“屏幕中心” |
+| `tpl` | `ImageRef` 或 `string` | 是 | — | 模板图片或相对脚本目录的路径 |
+| `options` | `FindImageOptions` | 否 | `{}` | 支持 `threshold = 0.9`、`region = 全图`、`scales` |
+
+返回：达到阈值的命中中离大图中心最近的模板中心 `Point`；无匹配、图片无效或模板大于搜索区域时返回 `null`。内部最多保留 64 个命中候选，适合同一模板在画面中重复出现次数不多的场景。
+
+```javascript
+var point = images.findImageNearCenter(captureScreen(), "images/领取.png", { threshold: 0.9 });
 if (point) click(point.x, point.y);
 ```
 
@@ -1860,6 +1879,7 @@ try {
 | 新等待接口的 timeout 用毫秒 | `waitImageClick` / `waitImageAny` / `waitTextClick` 的 timeout 是秒，正数才限时 |
 | `timeout: 0` 表示不限时 | `0` 表示只检查一次；不限时要省略或传负数 |
 | `images.findImageAny()` 返回匹配分最高的那个 | 返回**数组顺序**中第一个命中的条目，不比较分数 |
+| `images.findImageNearCenter()` 返回分数最高的匹配 | 返回离屏幕中心最近的匹配；距离相同才比较分数 |
 | `waitImageClick()` 找到图就一定返回 true | 点击通道失败仍返回 false，但不会推进步骤 |
 | `images.readAll()` 失败时抛错 | 不抛错，失败项在返回值的 `missing` 里，`images` 对应位置为 null |
 | `images.releaseAll()` 重复传同一句柄会重复计数 | 按内部 id 去重，同一句柄只算一次 |
