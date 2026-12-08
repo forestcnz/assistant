@@ -65,9 +65,30 @@ class ScriptForegroundService : Service() {
             running = true
             Log.i(TAG, "脚本保活前台服务已启动: $taskName")
         } catch (e: Exception) {
+            // 部分 Android 7.x/厂商 ROM 对通知 action 或系统图标兼容性较差。
+            // 第一次失败时退回最小通知再试一次，避免服务悄悄退化成普通后台服务。
             Log.w(TAG, "保活前台服务启动失败: ${e.message}")
+            RunLog.append('W', "保活前台服务启动失败: ${e.message}")
+            try {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildMinimalNotification(taskName), type)
+                running = true
+                Log.i(TAG, "脚本保活前台服务已使用最小通知启动: $taskName")
+            } catch (fallback: Exception) {
+                running = false
+                Log.w(TAG, "最小通知启动仍失败: ${fallback.message}")
+                RunLog.append('E', "保活前台服务无法启动: ${fallback.message}")
+            }
         }
     }
+
+    /** 兼容性兜底：去掉 action 和系统图标，只保留最基本的常驻通知 */
+    private fun buildMinimalNotification(taskName: String): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("脚本运行中：$taskName")
+            .setSmallIcon(com.forest.android.assistant.R.drawable.ic_play)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
 
     /** 通知内容含任务名与能力自检结果（无障碍 / 截屏） */
     private fun buildNotification(taskName: String): Notification {

@@ -14,7 +14,9 @@ import com.forest.android.assistant.core.gesture.GestureClient
 import com.forest.android.assistant.core.floaty.FloatyManager
 import com.forest.android.assistant.core.floaty.PickerOverlay
 import com.forest.android.assistant.core.image.ScreenCapture
+import com.forest.android.assistant.core.runner.RunLog
 import com.forest.android.assistant.core.runner.ScriptForegroundService
+import com.forest.android.assistant.core.runner.ScriptWakeLock
 import com.forest.android.assistant.core.task.RunHistory
 import com.forest.android.assistant.core.task.TaskExecutionSettings
 import com.forest.android.assistant.core.task.TaskManager
@@ -114,6 +116,9 @@ object ScriptRunner {
     @Volatile private var runStopRequested: AtomicBoolean? = null
     private var appContext: Context? = null
 
+    /** 进程重启后是否已从落盘日志回填日志页（只做一次） */
+    private var logsRestored = false
+
     /** 用户是否已请求停止；流程的异常兜底据此避免停止后又被重跑。 */
     internal fun isStopRequested(): Boolean = runStopRequested?.get() == true
 
@@ -178,12 +183,24 @@ object ScriptRunner {
             _logs.value = emptyList()
             lastLogMsg = null
             lastLogAt = 0
+            RunLog.clear()
         }
     }
 
     /** 绑定应用上下文（App 启动时调用，供悬浮球回调使用） */
     fun attach(context: Context) {
         appContext = context.applicationContext
+        // 进程被系统回收后，日志页原本只剩空白；这里回填上一次落盘的日志，
+        // 让用户至少能看到任务卡在哪一步。只回填一次，避免定时 Worker 反复触发。
+        if (!logsRestored) {
+            logsRestored = true
+            val restored = RunLog.recent(MAX_LOGS)
+            if (_logs.value.isEmpty() && restored.isNotEmpty()) {
+                _logs.value = restored.map { entry ->
+                    LogEntry(entry.time, entry.level, entry.msg, ++nextLogId)
+                }
+            }
+        }
     }
 
     /** 开关任务选择悬浮球（需悬浮窗权限）；开关结果持久化，下次启动按用户意愿决定是否自动显示 */
@@ -297,6 +314,9 @@ object ScriptRunner {
         val queueMode = queue.size > 1
         if (queueMode) addLog('I', "▶ 顺序执行 ${queue.size} 个任务：${queue.joinToString(" → ")}")
         var executed = false
+        // 运行标记用于区分“正常结束”和“进程被系统回收”；唤醒锁保证息屏后定时器继续走。
+        RunLog.beginRun(app, queue.joinToString(" → "))
+        ScriptWakeLock.acquire(app)
         try {
             // 每次启动队列时读取设置，运行中的队列保持同一间隔。
             val queueIntervalSec = TaskExecutionSettings.queueIntervalSec(app)
@@ -321,6 +341,9 @@ object ScriptRunner {
                 }
             }
         } finally {
+            // 先释放 CPU 锁并清除异常运行标记，再回到主线程收尾。
+            ScriptWakeLock.release()
+            RunLog.endRun(app)
             // 停止会取消协程：清理与状态复位必须全部放在 NonCancellable 块内，
             // 否则 withContext 之后（协程已取消）的语句不会执行，UI 会卡在运行中
             withContext(NonCancellable + Dispatchers.Main) {
@@ -776,6 +799,8 @@ object ScriptRunner {
             },
             "ScriptJs", msg
         )
+        // 同步落盘：进程被 OOM/系统杀死后，日志页仍能在下次启动时回填
+        RunLog.append(level, msg)
     }
 
     private const val MAX_LOGS = 300

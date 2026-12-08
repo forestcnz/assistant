@@ -2,6 +2,7 @@ package com.forest.android.assistant
 
 import android.app.Application
 import android.content.ComponentCallbacks
+import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import com.forest.android.assistant.core.editor.ApiDocs
 import com.forest.android.assistant.core.floaty.ConsoleOverlay
@@ -9,6 +10,7 @@ import com.forest.android.assistant.core.floaty.FloatyManager
 import com.forest.android.assistant.core.gesture.AccessibilityGuard
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.recording.RecordingTask
+import com.forest.android.assistant.core.runner.RunLog
 import kotlin.concurrent.thread
 
 /**
@@ -19,7 +21,10 @@ import kotlin.concurrent.thread
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        RunLog.init(this)           // 先初始化日志落盘与崩溃处理，后续异常才能留痕
         ScriptRunner.attach(this)   // 初始化运行器：绑定悬浮球/停止回调与任务列表来源
+        // 上次进程在任务中途被回收时，日志页给出明确提示，而不是空白
+        RunLog.consumeUncleanExit(this)?.let { ScriptRunner.appendLog(it, 'W') }
         AccessibilityGuard.start(this)   // 无障碍掉线守护：掉线提示 + 自动引导重开
         ApiDocs.writeDts(this)      // 生成 files/api/script-js.d.ts
 
@@ -40,5 +45,18 @@ class App : Application() {
             }
         })
 
+    }
+
+    /** 系统内存紧张时落一条日志，便于排查长时间运行后的 OOM/被杀 */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            RunLog.memoryWarning(level)
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        RunLog.memoryWarning(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
     }
 }

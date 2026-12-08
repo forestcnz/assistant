@@ -484,12 +484,19 @@ object ScriptEngine {
 
         // —— 截屏与图像（API 第 3 节；由 PRELUDE 组装成手册形态，这里只收标量参数）——
         val scriptDir = File(env.scriptPath).parentFile ?: File("/")
+        // 同一次运行内同一路径的模板只读取一次。脚本里频繁写
+        // images.findImage(shot, "images/x.png") 时，旧实现每次都会新建图片句柄，
+        // 长时间轮询会把 Bitmap 堆满（Android 7.1 的像素数据在 Java 堆，最先 OOM）。
+        val templateHandles = HashMap<String, Int>()
         fun readImage(path: String) = ImageApi.read(path, scriptDir, env.restrictImagePaths)
+        fun readTemplate(path: String): Int? =
+            templateHandles[path] ?: readImage(path)?.also { templateHandles[path] = it }
         fun resolveTemplate(arg: Any?): Int? = when (arg) {
             is Number -> arg.toInt().takeIf { it > 0 }
-            is String -> readImage(arg)
+            is String -> readTemplate(arg)
             else -> null
         }
+        var lastImageWarningAt = 0L
         guard("__capture_ready") { _ -> env.screenCaptureReady() }
         guard("__request_capture") { _ -> env.requestScreenCapture() }
         guard("__img_capture") { _ ->
@@ -510,7 +517,22 @@ object ScriptEngine {
                 )
                 -1L
             } else {
-                ImageApi.storeImage(bmp, "屏幕截图").toLong()
+                val id = ImageApi.storeImage(bmp, "屏幕截图")
+                // 图片句柄持续增长通常意味着截图没有 release；限频提示，便于脚本作者自查。
+                // 以“句柄数或像素占用超过堆上限一半”为阈值，Android 7.1 上能提前发现 OOM 风险。
+                val now = System.currentTimeMillis()
+                val count = ImageApi.imageCount()
+                val bytes = ImageApi.imageBytes()
+                val maxHeap = Runtime.getRuntime().maxMemory()
+                if ((count >= 24 || bytes > maxHeap / 2) && now - lastImageWarningAt >= 60_000L) {
+                    lastImageWarningAt = now
+                    env.onLog(
+                        'W',
+                        "图片占用偏高：$count 个句柄、${bytes / (1024 * 1024)}MB；" +
+                                "可能有截图未释放，请用 images.release(shot) 及时释放"
+                    )
+                }
+                id.toLong()
             }
         }
         guard("__img_read") { args ->
@@ -1128,11 +1150,31 @@ waitImageVanish = function(tpl, timeout, interval, options) {
     timeout = (timeout === undefined) ? 10 : timeout;
     interval = (interval === undefined) ? 0.5 : interval;
     if (!__capture_ready() && !__request_capture()) return false;
+    var owned = typeof tpl === 'string';
+    var template = owned ? images.read(tpl) : tpl;
+    if (!template) return false;
     var deadline = Date.now() + timeout * 1000;
-    while (true) {
-        if (!images.existsImage(captureScreen(), tpl, options)) return true;
-        if (Date.now() >= deadline) return false;
-        sleep(Math.max(50, Math.round(interval * 1000)));
+    var warned = false;
+    try {
+        while (true) {
+            var shot = captureScreen();
+            if (shot) {
+                // 旧实现直接把 captureScreen() 的结果传给 existsImage 且从不释放，
+                // 每次轮询泄漏一张整屏 Bitmap；Android 7.1 上几分钟就会 OOM。
+                try {
+                    if (!images.existsImage(shot, template, options)) return true;
+                } finally {
+                    images.release(shot);
+                }
+            } else if (!warned) {
+                warned = true;
+                console.warn('waitImageVanish：截图暂不可用，继续等待');
+            }
+            if (Date.now() >= deadline) return false;
+            sleep(Math.max(50, Math.round(interval * 1000)));
+        }
+    } finally {
+        if (owned) images.release(template);
     }
 };
 

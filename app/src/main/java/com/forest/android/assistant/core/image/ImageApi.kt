@@ -74,6 +74,18 @@ object ImageApi {
         }
     }
 
+    /** 当前会话持有的图片句柄数量（用于泄漏诊断，不参与业务逻辑） */
+    fun imageCount(): Int = images.size
+
+    /** 当前会话持有的图片像素总字节数（用于 OOM 预警） */
+    fun imageBytes(): Long {
+        var total = 0L
+        for (bitmap in images.values) {
+            if (!bitmap.isRecycled) total += bitmap.allocationByteCount.toLong()
+        }
+        return total
+    }
+
     // ==================== 文件读写 ====================
 
     /** 读图（相对路径基于脚本目录解析）；记录文件名，便于日志定位模板 */
