@@ -108,6 +108,8 @@ internal class FlowEditorDraft : ViewModel() {
     var showLeaveDialog by mutableStateOf(false)
     var libraryCategory by mutableStateOf(FlowModuleCatalog.Category.COMMON)
     var importing by mutableStateOf(false)
+    /** 当前会话折叠的容器 ID；只影响大纲显示，不写入 flow.json。 */
+    var collapsedIds by mutableStateOf<Set<String>>(emptySet())
 }
 
 /**
@@ -151,6 +153,7 @@ class FlowEditorActivity : ComponentActivity() {
             draft.sourceModified = modified
             draft.loaded = true
             draft.loading = false
+            draft.collapsedIds = emptySet()
             refreshAssets()
         }.onFailure {
             draft.error = it.message ?: "读取流程失败"
@@ -174,6 +177,20 @@ class FlowEditorActivity : ComponentActivity() {
         draft.dirty = true
         draft.version++
         return true
+    }
+
+    /** 切换容器折叠状态；只改变大纲显示，不改流程内容。 */
+    internal fun toggleCollapsed(id: String) {
+        draft.collapsedIds = if (id in draft.collapsedIds) draft.collapsedIds - id else draft.collapsedIds + id
+    }
+
+    /** 展开目标容器及其所有上级容器，确保新步骤返回大纲后可见。 */
+    internal fun expandPath(parentId: String?) {
+        var current = parentId
+        while (current != null) {
+            draft.collapsedIds = draft.collapsedIds - current
+            current = draft.document?.find(current)?.parentId
+        }
     }
 
     internal fun save() {
@@ -361,15 +378,15 @@ class FlowEditorActivity : ComponentActivity() {
                     }
                     draft.error != null -> FlowLoadError(draft.error.orEmpty())
                     else -> {
-                        val rows = remember(draft.version, draft.document) {
-                            draft.document?.let { outlineRows(it) }.orEmpty()
+                        val rows = remember(draft.version, draft.document, draft.collapsedIds) {
+                            draft.document?.let { outlineRows(it, draft.collapsedIds) }.orEmpty()
                         }
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(start = 15.dp, end = 15.dp, top = 4.dp, bottom = 28.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (rows.size <= 1) {
+                            if (document != null && document.nodes.length() == 0) {
                                 item("empty") {
                                     EmptyState(
                                         title = "流程还是空的",
@@ -377,7 +394,7 @@ class FlowEditorActivity : ComponentActivity() {
                                         icon = R.drawable.ic_flow,
                                         action = "添加第一个步骤",
                                         onClick = {
-                                            draft.insertTarget = FlowInsertTarget(null, "children", 0, "主流程末尾")
+                                            draft.insertTarget = FlowInsertTarget(null, "children", 0, "主流程开头")
                                         }
                                     )
                                 }
@@ -440,6 +457,11 @@ class FlowEditorActivity : ComponentActivity() {
         val supported = FlowModuleCatalog.supported(type) || type == "switchCase"
         val title = stepTitle(node)
         val summary = FlowModuleCatalog.summary(node)
+        val childCount = countChildren(node)
+        // 只有存在子步骤的容器才显示折叠按钮，避免空容器把唯一入口藏起来。
+        val canFold = isFoldable(type) && childCount > 0
+        val collapsed = canFold && id in draft.collapsedIds
+        val summaryText = if (collapsed) "已折叠 $childCount 个步骤" else summary
         val guideColor = Color(AppPalette.OUTLINE_VARIANT)
         Row(
             Modifier.fillMaxWidth()
@@ -489,9 +511,22 @@ class FlowEditorActivity : ComponentActivity() {
                                         .padding(horizontal = 5.dp, vertical = 1.dp))
                             }
                         }
-                        Text(summary, fontSize = 8.sp, lineHeight = 11.sp,
+                        Text(summaryText, fontSize = 8.sp, lineHeight = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                    }
+                    if (canFold) {
+                        Box(
+                            Modifier.size(27.dp).clip(RoundedCornerShape(8.dp))
+                                .clickable { toggleCollapsed(id) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AppIcon(
+                                R.drawable.ic_arrow,
+                                if (collapsed) "展开子步骤" else "收起子步骤",
+                                Modifier.size(13.dp).rotate(if (collapsed) 0f else 90f)
+                            )
+                        }
                     }
                     FlowSwitch(checked = enabled, enabled = !running) { value ->
                         mutate { document -> document.setEnabled(id, value) }
@@ -640,6 +675,8 @@ class FlowEditorActivity : ComponentActivity() {
         }
         if (added) {
             draft.insertTarget = null
+            // 插入到折叠容器时自动展开，返回大纲后能直接看到新步骤。
+            expandPath(target.parentId)
             newId?.let { draft.editingId = it }
         }
     }
@@ -719,7 +756,7 @@ class FlowEditorActivity : ComponentActivity() {
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
                 Text("移动到容器", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("步骤会追加到所选容器的末尾，可再返回大纲调整顺序。",
+                Text("步骤会插入到所选容器的开头或末尾，可再返回大纲调整顺序。",
                     fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 3.dp, bottom = 10.dp))
                 Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
@@ -728,10 +765,13 @@ class FlowEditorActivity : ComponentActivity() {
                             if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             DesignRow(target.label, "", R.drawable.ic_folder, enabled = !running, compact = true) {
                                 val moved = mutate { doc ->
-                                    val list = doc.list(target.parentId, target.slot)
-                                    doc.moveTo(id, target.parentId, target.slot, list.length())
+                                    doc.moveTo(id, target.parentId, target.slot, target.index)
                                 }
-                                if (moved) draft.moveId = null
+                                if (moved) {
+                                    // 移动到折叠容器后展开目标路径，避免步骤看不见。
+                                    expandPath(target.parentId)
+                                    draft.moveId = null
+                                }
                             }
                         }
                     }
@@ -755,6 +795,10 @@ class FlowEditorActivity : ComponentActivity() {
             onDismiss = { draft.deleteId = null },
             onConfirm = {
                 if (mutate { it.remove(id) }) {
+                    // 删除后清理已不存在的折叠记录，避免 ID 集合越积越多。
+                    draft.collapsedIds = draft.collapsedIds
+                        .filter { collapsedId -> draft.document?.find(collapsedId) != null }
+                        .toSet()
                     draft.deleteId = null
                     if (draft.editingId == id) draft.editingId = null
                 }
@@ -863,61 +907,89 @@ class FlowEditorActivity : ComponentActivity() {
         data class Branch(override val key: String, val label: String, val depth: Int) : OutlineRow
 
         data class Insert(val target: FlowInsertTarget, val depth: Int) : OutlineRow {
-            override val key: String = "insert:${target.parentId}:${target.slot}"
+            // 同一容器现在有开头和末尾两个入口，key 必须带上索引避免重复。
+            override val key: String = "insert:${target.parentId}:${target.slot}:${target.index}"
         }
     }
 
-    /** 把树展开成大纲行；容器后面紧跟自己的插入入口。 */
-    private fun outlineRows(document: FlowDocument): List<OutlineRow> {
-        val rows = mutableListOf<OutlineRow>()
+    /** 可折叠的容器类型；switchCase 也是带子步骤的分支，一并支持收起。 */
+    private fun isFoldable(type: String): Boolean =
+        type in setOf("sequence", "repeat", "condition", "onError", "imageSwitch", "switchCase")
 
-        fun walk(list: JSONArray, parentId: String?, slot: String, depth: Int) {
-            for (index in 0 until list.length()) {
-                val node = list.optJSONObject(index) ?: continue
-                val id = node.optString("id")
+    /** 把树展开成大纲行；每个容器的开头和末尾都保留插入入口，折叠时隐藏内部行。 */
+    private fun outlineRows(document: FlowDocument, collapsedIds: Set<String>): List<OutlineRow> {
+        // 局部函数不能互相前向引用，这里用局部类承载递归遍历。
+        class Builder {
+            val rows = mutableListOf<OutlineRow>()
+
+            fun step(node: JSONObject, parentId: String?, slot: String, index: Int, depth: Int) {
                 rows += OutlineRow.Step(FlowDocument.FlatNode(node, parentId, slot, index, depth, index + 1, false))
-                val type = node.optString("type")
-                when (type) {
-                    "sequence", "repeat", "onError" -> {
-                        val children = node.optJSONArray("children") ?: JSONArray()
-                        walk(children, id, "children", depth + 1)
-                        val targetLabel = when (type) {
-                            "sequence" -> "顺序组末尾"
-                            "repeat" -> "循环体末尾"
-                            else -> "兜底步骤末尾"
+            }
+
+            // 递归遍历容器内容；空容器只留一条入口，避免“开头/末尾”重复。
+            fun walkList(list: JSONArray, parentId: String?, slot: String, depth: Int, startLabel: String, endLabel: String) {
+                if (list.length() == 0) {
+                    rows += OutlineRow.Insert(FlowInsertTarget(parentId, slot, 0, startLabel), depth)
+                    return
+                }
+                rows += OutlineRow.Insert(FlowInsertTarget(parentId, slot, 0, startLabel), depth)
+                walk(list, parentId, slot, depth)
+                rows += OutlineRow.Insert(FlowInsertTarget(parentId, slot, list.length(), endLabel), depth)
+            }
+
+            fun walk(list: JSONArray, parentId: String?, slot: String, depth: Int) {
+                for (index in 0 until list.length()) {
+                    val node = list.optJSONObject(index) ?: continue
+                    val id = node.optString("id")
+                    val type = node.optString("type")
+                    step(node, parentId, slot, index, depth)
+                    // 容器没有子步骤时不折叠，保证内部添加入口始终可达。
+                    val collapsed = this@FlowEditorActivity.isFoldable(type) &&
+                        id in collapsedIds && this@FlowEditorActivity.countChildren(node) > 0
+                    if (collapsed) continue
+                    when (type) {
+                        "sequence", "repeat", "onError" -> {
+                            val children = node.optJSONArray("children") ?: JSONArray()
+                            val startLabel = when (type) {
+                                "sequence" -> "顺序组开头"
+                                "repeat" -> "循环体开头"
+                                else -> "兜底步骤开头"
+                            }
+                            val endLabel = when (type) {
+                                "sequence" -> "顺序组末尾"
+                                "repeat" -> "循环体末尾"
+                                else -> "兜底步骤末尾"
+                            }
+                            walkList(children, id, "children", depth + 1, startLabel, endLabel)
                         }
-                        rows += OutlineRow.Insert(
-                            FlowInsertTarget(id, "children", children.length(), targetLabel),
-                            depth + 1
-                        )
-                    }
-                    "condition" -> {
-                        val thenNodes = node.optJSONArray("then") ?: JSONArray()
-                        val elseNodes = node.optJSONArray("else") ?: JSONArray()
-                        rows += OutlineRow.Branch("branch:$id:then", "如果", depth + 1)
-                        walk(thenNodes, id, "then", depth + 1)
-                        rows += OutlineRow.Insert(FlowInsertTarget(id, "then", thenNodes.length(), "「如果」分支末尾"), depth + 1)
-                        rows += OutlineRow.Branch("branch:$id:else", "否则", depth + 1)
-                        walk(elseNodes, id, "else", depth + 1)
-                        rows += OutlineRow.Insert(FlowInsertTarget(id, "else", elseNodes.length(), "「否则」分支末尾"), depth + 1)
-                    }
-                    "imageSwitch" -> {
-                        val cases = node.optJSONArray("children") ?: JSONArray()
-                        walk(cases, id, "children", depth + 1)
-                        val fallback = node.optJSONArray("else") ?: JSONArray()
-                        rows += OutlineRow.Branch("branch:$id:else", "都不命中", depth + 1)
-                        walk(fallback, id, "else", depth + 1)
-                    }
-                    "switchCase" -> {
-                        node.optJSONArray("children")?.let { walk(it, id, "children", depth + 1) }
+                        "condition" -> {
+                            val thenNodes = node.optJSONArray("then") ?: JSONArray()
+                            val elseNodes = node.optJSONArray("else") ?: JSONArray()
+                            rows += OutlineRow.Branch("branch:$id:then", "如果", depth + 1)
+                            walkList(thenNodes, id, "then", depth + 1, "「如果」分支开头", "「如果」分支末尾")
+                            rows += OutlineRow.Branch("branch:$id:else", "否则", depth + 1)
+                            walkList(elseNodes, id, "else", depth + 1, "「否则」分支开头", "「否则」分支末尾")
+                        }
+                        "imageSwitch" -> {
+                            // 命中项本身是 switchCase，不能直接插入普通模块；进入每个命中分支后再提供入口。
+                            val cases = node.optJSONArray("children") ?: JSONArray()
+                            walk(cases, id, "children", depth + 1)
+                            val fallback = node.optJSONArray("else") ?: JSONArray()
+                            rows += OutlineRow.Branch("branch:$id:else", "都不命中", depth + 1)
+                            walkList(fallback, id, "else", depth + 1, "「都不命中」分支开头", "「都不命中」分支末尾")
+                        }
+                        "switchCase" -> {
+                            val children = node.optJSONArray("children") ?: JSONArray()
+                            walkList(children, id, "children", depth + 1, "「命中分支」开头", "「命中分支」末尾")
+                        }
                     }
                 }
             }
         }
 
-        walk(document.nodes, null, "children", 0)
-        rows += OutlineRow.Insert(FlowInsertTarget(null, "children", document.nodes.length(), "主流程末尾"), 0)
-        return rows
+        return Builder().apply {
+            walkList(document.nodes, null, "children", 0, "主流程开头", "主流程末尾")
+        }.rows
     }
 
     companion object {

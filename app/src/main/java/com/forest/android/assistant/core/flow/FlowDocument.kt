@@ -29,10 +29,11 @@ class FlowDocument private constructor(private val root: JSONObject) {
         val insideRepeat: Boolean
     )
 
-    /** “移动到容器”可选目标。 */
+    /** “移动到容器”可选目标；index 为插入位置，0 表示容器开头。 */
     data class ContainerTarget(
         val parentId: String?,
         val slot: String,
+        val index: Int,
         val label: String
     )
 
@@ -147,25 +148,56 @@ class FlowDocument private constructor(private val root: JSONObject) {
         return result
     }
 
-    /** 可作为“移动到”目标的容器末尾；excludeId 子树会被排除。 */
+    /** 可作为“移动到”目标的容器开头和末尾；excludeId 子树会被排除。 */
     fun containerTargets(excludeId: String? = null): List<ContainerTarget> {
-        val result = mutableListOf(ContainerTarget(null, "children", "主流程末尾"))
+        val result = mutableListOf<ContainerTarget>()
+        // 同时提供开头和末尾，移动后可以再回到大纲调整顺序；空容器两个位置相同，只保留开头。
+        fun addTarget(parentId: String?, slot: String, length: Int, startLabel: String, endLabel: String) {
+            result += ContainerTarget(parentId, slot, 0, startLabel)
+            if (length > 0) result += ContainerTarget(parentId, slot, length, endLabel)
+        }
+        addTarget(null, "children", nodes.length(), "主流程开头", "主流程末尾")
         fun walk(list: JSONArray, insideExcluded: Boolean) {
             for (index in 0 until list.length()) {
                 val node = list.optJSONObject(index) ?: continue
                 val id = node.optString("id")
                 val excluded = insideExcluded || id == excludeId
-                val title = FlowModuleCatalog.displayName(node)
+                val moduleName = FlowModuleCatalog.displayName(node)
+                val customTitle = node.optString("title").trim()
+                // 有自定义标题时带上标题，否则只显示模块名，避免出现「顺序组」重复。
+                val suffix = if (customTitle.isBlank() || customTitle == moduleName || customTitle == node.optString("type")) {
+                    ""
+                } else {
+                    "「$customTitle」"
+                }
                 if (!excluded) {
                     when (node.optString("type")) {
-                        "sequence" -> result += ContainerTarget(id, "children", "顺序组「$title」末尾")
-                        "repeat" -> result += ContainerTarget(id, "children", "循环「$title」末尾")
+                        "sequence" -> addTarget(
+                            id, "children", node.optJSONArray("children")?.length() ?: 0,
+                            "顺序组${suffix}开头", "顺序组${suffix}末尾"
+                        )
+                        "repeat" -> addTarget(
+                            id, "children", node.optJSONArray("children")?.length() ?: 0,
+                            "循环${suffix}开头", "循环${suffix}末尾"
+                        )
                         "condition" -> {
-                            result += ContainerTarget(id, "then", "条件「$title」如果分支末尾")
-                            result += ContainerTarget(id, "else", "条件「$title」否则分支末尾")
+                            addTarget(
+                                id, "then", node.optJSONArray("then")?.length() ?: 0,
+                                "条件${suffix}如果分支开头", "条件${suffix}如果分支末尾"
+                            )
+                            addTarget(
+                                id, "else", node.optJSONArray("else")?.length() ?: 0,
+                                "条件${suffix}否则分支开头", "条件${suffix}否则分支末尾"
+                            )
                         }
-                        "onError" -> result += ContainerTarget(id, "children", "异常兜底步骤末尾")
-                        "imageSwitch" -> result += ContainerTarget(id, "else", "图片分支「$title」都不命中末尾")
+                        "onError" -> addTarget(
+                            id, "children", node.optJSONArray("children")?.length() ?: 0,
+                            "异常兜底步骤开头", "异常兜底步骤末尾"
+                        )
+                        "imageSwitch" -> addTarget(
+                            id, "else", node.optJSONArray("else")?.length() ?: 0,
+                            "图片分支${suffix}都不命中开头", "图片分支${suffix}都不命中末尾"
+                        )
                     }
                 }
                 for (key in SLOTS) {

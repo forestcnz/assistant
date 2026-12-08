@@ -100,6 +100,34 @@ class FlowDocumentTest {
     }
 
     @Test
+    fun offersContainerStartAndEndTargets() {
+        val document = FlowDocument.parse(document(
+            JSONObject().put("id", "seq").put("type", "sequence").put("title", "组")
+                .put("children", JSONArray().put(node("child", "log")))
+        ))
+
+        val targets = document.containerTargets()
+        assertTrue(targets.any { it.label == "主流程开头" && it.index == 0 })
+        assertTrue(targets.any { it.label == "顺序组「组」开头" && it.index == 0 })
+        assertTrue(targets.any { it.label == "顺序组「组」末尾" && it.index == 1 })
+    }
+
+    @Test
+    fun movesNodeToContainerStart() {
+        val document = FlowDocument.parse(document(
+            JSONObject().put("id", "seq").put("type", "sequence")
+                .put("children", JSONArray().put(node("child", "log")))
+        ))
+        document.insert(null, "children", 1, node("click1", "click"))
+
+        assertTrue(document.moveTo("click1", "seq", "children", 0))
+        val children = document.find("seq")!!.node.getJSONArray("children")
+        assertEquals(2, children.length())
+        assertEquals("click1", children.getJSONObject(0).getString("id"))
+        assertEquals("child", children.getJSONObject(1).getString("id"))
+    }
+
+    @Test
     fun collectsImageNamesAcrossSupportedAndUnsupportedModules() {
         val images = JSONArray()
             .put(JSONObject().put("asset", "a.png"))
