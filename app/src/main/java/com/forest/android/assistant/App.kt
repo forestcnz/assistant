@@ -9,6 +9,7 @@ import com.forest.android.assistant.core.floaty.ConsoleOverlay
 import com.forest.android.assistant.core.floaty.FloatyManager
 import com.forest.android.assistant.core.gesture.AccessibilityGuard
 import com.forest.android.assistant.core.engine.ScriptRunner
+import com.forest.android.assistant.core.image.ImageApi
 import com.forest.android.assistant.core.recording.RecordingTask
 import com.forest.android.assistant.core.runner.RunLog
 import kotlin.concurrent.thread
@@ -53,10 +54,15 @@ class App : Application() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
             RunLog.memoryWarning(level)
         }
+        // 运行中内存偏低时主动丢弃可重建的灰度/模板缓存，优先保证当前脚本的截图与 OCR
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            ImageApi.trimMemory()
+        }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         RunLog.memoryWarning(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        ImageApi.trimMemory()
     }
 }

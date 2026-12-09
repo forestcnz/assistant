@@ -64,6 +64,7 @@ class ScriptForegroundService : Service() {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(taskName), type)
             running = true
             Log.i(TAG, "脚本保活前台服务已启动: $taskName")
+            RunLog.append('I', "保活前台服务已启动: $taskName")
         } catch (e: Exception) {
             // 部分 Android 7.x/厂商 ROM 对通知 action 或系统图标兼容性较差。
             // 第一次失败时退回最小通知再试一次，避免服务悄悄退化成普通后台服务。
@@ -73,6 +74,7 @@ class ScriptForegroundService : Service() {
                 ServiceCompat.startForeground(this, NOTIFICATION_ID, buildMinimalNotification(taskName), type)
                 running = true
                 Log.i(TAG, "脚本保活前台服务已使用最小通知启动: $taskName")
+                RunLog.append('I', "保活前台服务已使用最小通知启动: $taskName")
             } catch (fallback: Exception) {
                 running = false
                 Log.w(TAG, "最小通知启动仍失败: ${fallback.message}")
@@ -108,6 +110,13 @@ class ScriptForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(android.R.drawable.ic_media_pause, "停止", stopIntent)
             .build()
+    }
+
+    /** 用户从最近任务移除界面时记录一笔：脚本可能仍在后台运行，便于区分“被杀”与“正常结束” */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.i(TAG, "最近任务已移除，保活服务继续运行")
+        RunLog.append('W', "最近任务已移除，脚本保活服务继续运行")
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

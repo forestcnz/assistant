@@ -35,16 +35,16 @@ object ScreenCapture {
 
     /** 帧龄超过该值且屏幕亮着时，认为虚拟屏可能已停帧，先重挂 surface 再取图 */
     private const val STALE_FRAME_MS = 1500L
-    /** 距上次取图超过该值才视为“空闲后第一次取图”，避免任务内正常间隔反复重建 */
-    private const val IDLE_REFRESH_MS = 5000L
     /** 重挂 surface 后等待新帧的最长时间，避免静态画面额外等待太久 */
     private const val REFRESH_WAIT_MS = 500L
     /** 等待新帧超时后，重挂 surface 再重试的最长时间 */
     private const val RETRY_WAIT_MS = 1000L
+    /** 停帧自愈的最小间隔：即使脚本持续轮询，也最多间隔这么久重建一次输出 */
+    private const val STALE_REFRESH_COOLDOWN_MS = 10_000L
 
-    /** 上次截图请求时间：只有长时间空闲后的第一次取图才做停帧自愈，避免静态页面反复重建 */
+    /** 上次停帧自愈时间：避免脚本高频轮询时反复重建输出 */
     @Volatile
-    private var lastCaptureRequestAt = 0L
+    private var lastStaleRefreshAt = 0L
 
     /** 截屏通道 */
     enum class Channel { MEDIAPROJECTION, ROOT }
@@ -224,6 +224,19 @@ object ScreenCapture {
     fun captureAvailableCached(context: Context): Boolean =
         mode(context).available(rootAvailable = silentAvailableCached(), projectionReady = isReady())
 
+    /**
+     * 当前截图对应的帧到达时间；没有投影帧（超级权限通道或投影刚重建）时退回当前时刻。
+     * 调用方把该时间随截屏句柄一起保存，找图失败时据此判断“这张截图是否已过期”。
+     */
+    fun capturedFrameUptime(): Long {
+        val at = ScreenCaptureService.lastFrameUptime()
+        return if (at > 0L) at else SystemClock.uptimeMillis()
+    }
+
+    /** 用帧到达时间戳判断是否过期：超过 [STALE_FRAME_MS] 且时间戳有效时返回 true */
+    fun isFrameExpired(frameAt: Long): Boolean =
+        frameAt > 0L && SystemClock.uptimeMillis() - frameAt > STALE_FRAME_MS
+
     private fun captureSilently(context: Context, channel: Channel): Bitmap? =
         if (channel == Channel.ROOT) SilentCapture.captureViaRoot(context) else null
 
@@ -249,9 +262,6 @@ object ScreenCapture {
     /** 投影通道取帧 */
     private fun captureFromProjection(timeoutMs: Long, newerThanUptimeMs: Long): Bitmap? {
         val now = SystemClock.uptimeMillis()
-        // 距上次截图超过一个空闲周期，视为“空闲后的第一次取图”；只有这种时候才需要做停帧自愈
-        val idleGap = lastCaptureRequestAt == 0L || now - lastCaptureRequestAt > IDLE_REFRESH_MS
-        lastCaptureRequestAt = now
 
         // 需要“某个时间点之后”的新帧：先等；超时说明虚拟屏可能已停帧，重挂 surface 再试一次
         if (newerThanUptimeMs > 0) {
@@ -269,10 +279,13 @@ object ScreenCapture {
             return null
         }
 
-        // 最新帧：长时间空闲/息屏后缓存帧可能已经过期。
-        // 屏幕亮着、帧龄过大且距上次取图较久时，先重挂 surface 强制刷新一帧，避免拿旧画面误匹配。
-        if (idleGap && screenInteractive() && ScreenCaptureService.frameAgeMs() > STALE_FRAME_MS) {
-            Log.i(TAG, "截图帧已过期，正在重挂截屏 surface")
+        // 最新帧：用帧到达时间戳判断是否过期。最长空闲、息屏、虚拟屏静默停帧都会表现为
+        // “最近一帧的时间戳不再前进”，帧龄超过阈值时重挂 surface，避免一直拿旧画面匹配。
+        val stale = screenInteractive() && ScreenCaptureService.frameAgeMs() > STALE_FRAME_MS
+        // 静态页面本身也会没有新帧，用冷却时间限制重建频率，避免每次截图都重建输出
+        if (stale && now - lastStaleRefreshAt >= STALE_REFRESH_COOLDOWN_MS) {
+            lastStaleRefreshAt = now
+            Log.i(TAG, "截图帧已过期（帧龄超过 ${STALE_FRAME_MS}ms），正在重挂截屏 surface")
             if (ScreenCaptureService.refreshSurface()) {
                 val retryAfter = SystemClock.uptimeMillis()
                 ScreenCaptureService.awaitFrameAfter(retryAfter, minOf(timeoutMs, REFRESH_WAIT_MS))

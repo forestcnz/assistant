@@ -40,15 +40,21 @@ object ImageApi {
     private val templates = TemplateCache()
     private val screenGrays = ScreenGrayCache()
     private val nextId = AtomicInteger(1)
+    // 截屏句柄对应的帧到达时间（uptimeMillis）：找图未命中时用于判断这张截图是否已过期
+    private val imageFrameAt = ConcurrentHashMap<Int, Long>()
 
     /** 近中心找图最多保留的命中候选数，避免为了“全部命中”把精搜候选放大到影响性能 */
     private const val NEAR_CENTER_CANDIDATES = 64
 
-    /** 存入图片句柄；[name] 用于日志中显示来源（文件名或“屏幕截图”） */
-    fun storeImage(bitmap: Bitmap, name: String = "截图"): Int =
+    /**
+     * 存入图片句柄；[name] 用于日志中显示来源（文件名或“屏幕截图”）。
+     * [frameAt] 为该截图对应的帧到达时间（uptimeMillis），普通图片传 0。
+     */
+    fun storeImage(bitmap: Bitmap, name: String = "截图", frameAt: Long = 0L): Int =
         nextId.getAndIncrement().also {
             images[it] = bitmap
             imageNames[it] = name
+            if (frameAt > 0L) imageFrameAt[it] = frameAt
         }
 
     fun image(id: Int?): Bitmap? = id?.let { images[it] }
@@ -62,6 +68,7 @@ object ImageApi {
             imageNames.remove(id)
             templates.remove(id)
             screenGrays.removeImage(id)
+            imageFrameAt.remove(id)
         }
     }
 
@@ -71,8 +78,26 @@ object ImageApi {
             imageNames.clear()
             templates.clear()
             screenGrays.clear()
+            imageFrameAt.clear()
         }
     }
+
+    /**
+     * 内存紧张时清空可重建的找图缓存（模板金字塔、屏幕灰度与倍率层）。
+     * 不释放正在使用的图片句柄，避免脚本持有的截图/模板突然失效。
+     */
+    fun trimMemory() {
+        synchronized(templates) {
+            templates.clear()
+            screenGrays.clear()
+        }
+    }
+
+    /** 该句柄是否来自 captureScreen（用于找图失败后判断能否重取一帧重试） */
+    fun isScreenCapture(id: Int): Boolean = imageNames[id] == "屏幕截图"
+
+    /** 截屏句柄对应的帧到达时间；非截屏句柄或未记录时返回 null */
+    fun frameTimestamp(id: Int): Long? = imageFrameAt[id]
 
     /** 当前会话持有的图片句柄数量（用于泄漏诊断，不参与业务逻辑） */
     fun imageCount(): Int = images.size

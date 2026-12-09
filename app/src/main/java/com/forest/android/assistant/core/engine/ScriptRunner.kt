@@ -13,6 +13,7 @@ import com.forest.android.assistant.core.gesture.AccessibilityGuard
 import com.forest.android.assistant.core.gesture.GestureClient
 import com.forest.android.assistant.core.floaty.FloatyManager
 import com.forest.android.assistant.core.floaty.PickerOverlay
+import com.forest.android.assistant.core.image.ImageApi
 import com.forest.android.assistant.core.image.ScreenCapture
 import com.forest.android.assistant.core.runner.RunLog
 import com.forest.android.assistant.core.runner.ScriptForegroundService
@@ -102,6 +103,8 @@ object ScriptRunner {
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
     private const val SCREENSHOT_OVERLAY_IDLE_MS = 300L
     private const val SCREENSHOT_OVERLAY_MAX_HIDDEN_MS = 450L
+    /** 运行心跳间隔：进程被强杀后，最后一条心跳能说明存活时长与当时的内存水平 */
+    private const val RUN_HEARTBEAT_MS = 30_000L
     private data class HiddenCaptureOverlays(
         val context: Context,
         val launcher: Boolean,
@@ -421,6 +424,20 @@ object ScriptRunner {
         addLog('I', "▶ ${queueTag}启动任务: $taskName$sourceTag" +
             if (loop.mode != TaskLoop.Mode.COUNT || loop.count > 1) "（${loop.describe()}）" else "")
 
+        // 运行心跳：只落盘不刷 UI，下次启动可在日志页看到进程坚持到哪一刻、内存涨到多少
+        val heartbeatJob = CoroutineScope(coroutineContext + Dispatchers.Default).launch {
+            while (true) {
+                delay(RUN_HEARTBEAT_MS)
+                RunLog.heartbeat(
+                    taskName = taskName,
+                    elapsedMs = SystemClock.elapsedRealtime() - startedElapsed,
+                    imageCount = ImageApi.imageCount(),
+                    imageBytes = ImageApi.imageBytes(),
+                    foreground = ScriptForegroundService.running
+                )
+            }
+        }
+
         try {
             // 按时长运行使用独立计时协程，到点中断当前 JS；间隔只等待剩余时长。
             if (loop.mode == TaskLoop.Mode.DURATION) {
@@ -501,6 +518,7 @@ object ScriptRunner {
                 }
             }
         } finally {
+            heartbeatJob.cancel()
             _flowNode.value = null
             timerJob?.cancel()
             // 运行历史：耗时 / 退出原因 / 异常堆栈（文件 IO 非挂起，取消后仍会执行）
@@ -663,13 +681,19 @@ object ScriptRunner {
             },
             screenCaptureReady = { app?.let(ScreenCapture::captureAvailable) ?: false },
             captureScreen = { captureScreenForScript(app) },
+            captureScreenFresh = { captureScreenForScript(app, fresh = true) },
             restrictImagePaths = app != null && TaskZip.marketSource(TaskManager.taskDir(app, taskName)) != null
         )
     }
 
-    /** 截图期间保留运行条及停止按钮；临时隐藏空闲悬浮球和控制台。 */
+    /**
+     * 截图期间保留运行条及停止按钮；临时隐藏空闲悬浮球和控制台。
+     * [fresh] 为 true 时要求一帧晚于当前时刻的新画面（找图未命中且截屏帧过期时重试用），
+     * 超时会让 ScreenCapture 重挂 surface 自愈，避免继续拿到旧帧。
+     */
     internal fun captureScreenForScript(
         context: Context?,
+        fresh: Boolean = false,
         capture: (Long) -> android.graphics.Bitmap? = { after ->
             ScreenCapture.capture(newerThanUptimeMs = after)
         }
@@ -714,11 +738,12 @@ object ScriptRunner {
         if (!onMain || !prepared) return null
 
         return try {
-            if (hiddenAt == 0L) capture(0)
+            if (hiddenAt == 0L) capture(if (fresh) SystemClock.uptimeMillis() else 0)
             else {
                 // 维持原有等待：首次确保窗口已从合成画面消失，后续给目标界面更新留时间。
                 Thread.sleep(100)
-                capture(hiddenAt)
+                // fresh 必须用当前时刻做时间戳，否则缓存里的旧帧仍会通过时间过滤
+                capture(if (fresh) SystemClock.uptimeMillis() else hiddenAt)
             }
         } finally {
             if (hiddenAt != 0L) mainHandler.post {

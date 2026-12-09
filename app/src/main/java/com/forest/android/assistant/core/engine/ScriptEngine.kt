@@ -9,6 +9,7 @@ import com.dokar.quickjs.binding.function
 import com.dokar.quickjs.quickJs
 import com.forest.android.assistant.core.gesture.GestureClient
 import com.forest.android.assistant.core.image.ImageApi
+import com.forest.android.assistant.core.image.ScreenCapture
 import com.forest.android.assistant.core.ocr.OcrApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -36,7 +37,9 @@ object ScriptEngine {
         val screenCaptureReady: () -> Boolean,
         /** Capture after the host has temporarily hidden its own floating controls. */
         val captureScreen: () -> Bitmap?,
-        val restrictImagePaths: Boolean = false
+        val restrictImagePaths: Boolean = false,
+        /** 停帧重试：要求一帧晚于当前时刻的新画面；未提供时退回 captureScreen */
+        val captureScreenFresh: () -> Bitmap? = captureScreen
     )
 
     enum class OutcomeKind { FINISHED, EXITED, STOPPED, ERROR }
@@ -496,6 +499,36 @@ object ScriptEngine {
             is String -> readTemplate(arg)
             else -> null
         }
+
+        // 同一帧最多触发一次停帧重试：静态页面上反复检查“图片不存在”时，不会每轮都重建截屏
+        var lastRetriedFrameAt = Long.MIN_VALUE
+
+        /**
+         * 找图未命中时的停帧兜底：用截图句柄携带的帧时间戳判断是否过期，过期才重取一帧再试。
+         * 同一帧时间戳只重试一次；等不到新帧时由 ScreenCapture 的帧龄自愈兜底，避免反复重建。
+         */
+        fun <T> withStaleScreenRetry(
+            imageId: Int,
+            isEmpty: (T) -> Boolean,
+            block: (Int) -> T
+        ): T {
+            val first = block(imageId)
+            if (!isEmpty(first)) return first
+            if (!ImageApi.isScreenCapture(imageId)) return first
+            val frameAt = ImageApi.frameTimestamp(imageId) ?: return first
+            if (!ScreenCapture.isFrameExpired(frameAt)) return first
+            if (frameAt == lastRetriedFrameAt) return first
+            lastRetriedFrameAt = frameAt
+            val fresh = env.captureScreenFresh() ?: return first
+            val freshId = ImageApi.storeImage(fresh, "屏幕截图")
+            if (freshId <= 0) return first
+            env.onLog('W', "找图未命中且截屏帧已过期，已重新截屏后重试")
+            return try {
+                block(freshId)
+            } finally {
+                ImageApi.releaseImage(freshId)
+            }
+        }
         var lastImageWarningAt = 0L
         guard("__capture_ready") { _ -> env.screenCaptureReady() }
         guard("__request_capture") { _ -> env.requestScreenCapture() }
@@ -509,6 +542,8 @@ object ScriptEngine {
                     bmp = env.captureScreen()
                 }
             }
+            // 记录这张截图对应的帧到达时间，找图未命中时用它判断是否已过期
+            val frameAt = if (bmp != null) ScreenCapture.capturedFrameUptime() else 0L
             if (bmp == null) {
                 env.onLog(
                     'W',
@@ -517,7 +552,7 @@ object ScriptEngine {
                 )
                 -1L
             } else {
-                val id = ImageApi.storeImage(bmp, "屏幕截图")
+                val id = ImageApi.storeImage(bmp, "屏幕截图", frameAt)
                 // 图片句柄持续增长通常意味着截图没有 release；限频提示，便于脚本作者自查。
                 // 以“句柄数或像素占用超过堆上限一半”为阈值，Android 7.1 上能提前发现 OOM 风险。
                 val now = System.currentTimeMillis()
@@ -587,15 +622,20 @@ object ScriptEngine {
             val tplId = resolveTemplate(args.getOrNull(1)) ?: return@guard null
             val threshold = (args.getOrNull(2) as? Number)?.toDouble() ?: return@guard null
             val region = regionOf(args, 3)
-            ImageApi.findImage(imageId, tplId, threshold, region, scalesOf(args, 7))?.let { pt(it) }
+            val scales = scalesOf(args, 7)
+            withStaleScreenRetry(imageId, { it == null }) { id ->
+                ImageApi.findImage(id, tplId, threshold, region, scales)?.let { pt(it) }
+            }
         }
         guard("__img_find_center") { args ->
             val imageId = (args.getOrNull(0) as? Number)?.toInt() ?: return@guard null
             val tplId = resolveTemplate(args.getOrNull(1)) ?: return@guard null
             val threshold = (args.getOrNull(2) as? Number)?.toDouble() ?: return@guard null
             val region = regionOf(args, 3)
-            ImageApi.findImageNearCenter(imageId, tplId, threshold, region, scalesOf(args, 7))
-                ?.let { pt(it) }
+            val scales = scalesOf(args, 7)
+            withStaleScreenRetry(imageId, { it == null }) { id ->
+                ImageApi.findImageNearCenter(id, tplId, threshold, region, scales)?.let { pt(it) }
+            }
         }
         guard("__img_find_all") { args ->
             val imageId = (args.getOrNull(0) as? Number)?.toInt() ?: return@guard emptyList<Any>()
@@ -603,7 +643,10 @@ object ScriptEngine {
             val threshold = (args.getOrNull(2) as? Number)?.toDouble() ?: return@guard emptyList<Any>()
             val region = regionOf(args, 3)
             val max = (args.getOrNull(7) as? Number)?.toInt() ?: 5
-            ImageApi.findAllImages(imageId, tplId, threshold, region, max, scalesOf(args, 8)).map { pt(it) }
+            val scales = scalesOf(args, 8)
+            withStaleScreenRetry(imageId, { it.isEmpty() }) { id ->
+                ImageApi.findAllImages(id, tplId, threshold, region, max, scales).map { pt(it) }
+            }
         }
         guard("__img_match_details") { args ->
             val imageId = (args.getOrNull(0) as? Number)?.toInt() ?: return@guard emptyList<Any>()
@@ -613,25 +656,33 @@ object ScriptEngine {
             val templateWidth = ImageApi.width(templateId)
             val templateHeight = ImageApi.height(templateId)
             if (templateWidth <= 0 || templateHeight <= 0) return@guard emptyList<Any>()
-            ImageApi.findImageDetails(imageId, templateId, threshold, regionOf(args, 3), max, scalesOf(args, 8)).map { match ->
-                val width = match.width.takeIf { it > 0 } ?: templateWidth
-                val height = match.height.takeIf { it > 0 } ?: templateHeight
-                listOf(
-                    ScriptAdapter.toDesignX(match.x).toLong(),
-                    ScriptAdapter.toDesignY(match.y).toLong(),
-                    match.score,
-                    ScriptAdapter.toDesignX(match.x - width / 2).toLong(),
-                    ScriptAdapter.toDesignY(match.y - height / 2).toLong(),
-                    ScriptAdapter.toDesignX(match.x - width / 2 + width).toLong(),
-                    ScriptAdapter.toDesignY(match.y - height / 2 + height).toLong()
-                )
+            val region = regionOf(args, 3)
+            val scales = scalesOf(args, 8)
+            withStaleScreenRetry(imageId, { it.isEmpty() }) { id ->
+                ImageApi.findImageDetails(id, templateId, threshold, region, max, scales).map { match ->
+                    val width = match.width.takeIf { it > 0 } ?: templateWidth
+                    val height = match.height.takeIf { it > 0 } ?: templateHeight
+                    listOf(
+                        ScriptAdapter.toDesignX(match.x).toLong(),
+                        ScriptAdapter.toDesignY(match.y).toLong(),
+                        match.score,
+                        ScriptAdapter.toDesignX(match.x - width / 2).toLong(),
+                        ScriptAdapter.toDesignY(match.y - height / 2).toLong(),
+                        ScriptAdapter.toDesignX(match.x - width / 2 + width).toLong(),
+                        ScriptAdapter.toDesignY(match.y - height / 2 + height).toLong()
+                    )
+                }
             }
         }
         guard("__img_exists") { args ->
             val imageId = (args.getOrNull(0) as? Number)?.toInt() ?: return@guard false
             val tplId = resolveTemplate(args.getOrNull(1)) ?: return@guard false
             val threshold = (args.getOrNull(2) as? Number)?.toDouble() ?: return@guard false
-            ImageApi.existsImage(imageId, tplId, threshold, regionOf(args, 3), scalesOf(args, 7))
+            val region = regionOf(args, 3)
+            val scales = scalesOf(args, 7)
+            withStaleScreenRetry(imageId, { !it }) { id ->
+                ImageApi.existsImage(id, tplId, threshold, region, scales)
+            }
         }
         guard("__img_find_with_text") { args ->
             val imageId = (args.getOrNull(0) as? Number)?.toInt() ?: return@guard null
@@ -639,19 +690,22 @@ object ScriptEngine {
             val threshold = (args.getOrNull(2) as? Number)?.toDouble() ?: return@guard null
             val region = regionOf(args, 3)
             val padding = (args.getOrNull(7) as? Number)?.toInt() ?: 0
-            val m = ImageApi.findImageWithText(imageId, tplId, threshold, region, padding, scalesOf(args, 8))
-                ?: return@guard null
-            // [x, y, left, top, right, bottom, text, items]，由 JS 侧组装成 Match 对象
-            listOf(
-                ScriptAdapter.toDesignX(m.x).toLong(),
-                ScriptAdapter.toDesignY(m.y).toLong(),
-                ScriptAdapter.toDesignX(m.left).toLong(),
-                ScriptAdapter.toDesignY(m.top).toLong(),
-                ScriptAdapter.toDesignX(m.right).toLong(),
-                ScriptAdapter.toDesignY(m.bottom).toLong(),
-                m.text,
-                m.items.map { ocrItem(it) }
-            )
+            val scales = scalesOf(args, 8)
+            withStaleScreenRetry(imageId, { it == null }) { id ->
+                val m = ImageApi.findImageWithText(id, tplId, threshold, region, padding, scales)
+                    ?: return@withStaleScreenRetry null
+                // [x, y, left, top, right, bottom, text, items]，由 JS 侧组装成 Match 对象
+                listOf(
+                    ScriptAdapter.toDesignX(m.x).toLong(),
+                    ScriptAdapter.toDesignY(m.y).toLong(),
+                    ScriptAdapter.toDesignX(m.left).toLong(),
+                    ScriptAdapter.toDesignY(m.top).toLong(),
+                    ScriptAdapter.toDesignX(m.right).toLong(),
+                    ScriptAdapter.toDesignY(m.bottom).toLong(),
+                    m.text,
+                    m.items.map { ocrItem(it) }
+                )
+            }
         }
         guard("__img_find_color") { args ->
             val imageId = (args.getOrNull(0) as? Number)?.toInt() ?: return@guard null

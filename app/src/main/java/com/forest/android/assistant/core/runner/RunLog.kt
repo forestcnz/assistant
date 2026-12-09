@@ -162,6 +162,20 @@ object RunLog {
         append('W', "系统内存压力: trimLevel=$level ${memorySummary()}")
     }
 
+    /**
+     * 运行心跳：定期写入任务存活时间、堆内存和图片句柄占用。
+     * 进程被系统强杀时没有崩溃日志，最后一条心跳能说明它坚持了多久、死在什么内存水平。
+     */
+    fun heartbeat(taskName: String, elapsedMs: Long, imageCount: Int, imageBytes: Long, foreground: Boolean) {
+        val elapsedSec = (elapsedMs / 1000L).coerceAtLeast(0L)
+        val imageMb = imageBytes / (1024L * 1024L)
+        append(
+            'I',
+            "运行心跳: 任务=$taskName 已运行=${elapsedSec}s ${memorySummary()} " +
+                    "图片=${imageCount}张/${imageMb}MB 保活服务=${if (foreground) "运行中" else "未运行"}"
+        )
+    }
+
     /** 崩溃时写入 crash.log，并附带当前堆内存信息 */
     private fun recordCrash(thread: Thread, error: Throwable) {
         val context = appContext ?: return
