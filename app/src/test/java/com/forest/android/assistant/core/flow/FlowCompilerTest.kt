@@ -128,8 +128,8 @@ class FlowCompilerTest {
         ))
 
         assertTrue(script.contains(
-            "__flowSwitch([{ path: \"images/a.png\", threshold: 0.9, click: true, failure: \"stop\" }, " +
-                "{ path: \"images/b.png\", threshold: 0.85, region: [1, 2, 30, 40], click: false, failure: \"stop\" }], 4000, 250)"
+            "__flowSwitch([{ path: \"images/a.png\", threshold: 0.9, click: true, failure: \"skip\" }, " +
+                "{ path: \"images/b.png\", threshold: 0.85, region: [1, 2, 30, 40], click: false, failure: \"skip\" }], 4000, 250)"
         ))
         assertTrue(script.contains("throw Error('图片分支未命中')"))
         assertTrue(script.contains("if (__flow_sw && __flow_sw.index === 1) {"))

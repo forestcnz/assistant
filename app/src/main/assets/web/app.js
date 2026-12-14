@@ -675,7 +675,7 @@
       type,
       title: def[1],
       enabled: true,
-      props: { failure: "stop" }
+      props: { failure: "skip" }
     };
     if (type === "click") Object.assign(node.props, { x: 960, y: 540, duration: 50 });
     if (type === "swipe") Object.assign(node.props, { x: 960, y: 800, endX: 960, endY: 300, duration: 300 });
@@ -706,20 +706,20 @@
     if (type === "waitCondition") {
       Object.assign(node.props, {
         conditionKind: "image", conditionValue: "", combine: "single",
-        timeout: 10000, poll: 300, onTimeout: "stop"
+        timeout: 10000, poll: 300, onTimeout: "skip"
       });
     }
     if (type === "waitImageAppear" || type === "waitImageGone") {
       Object.assign(node.props, {
         asset: "", threshold: 0.9, timeout: 10000, poll: 300,
-        region: "", onTimeout: "stop"
+        region: "", onTimeout: "skip"
       });
     }
     if (type === "multiImage") {
       Object.assign(node.props, {
         images: [{ asset: "", threshold: 0.9 }], matchMode: "any",
         timeout: 5000, poll: 300, region: "",
-        onMatch: "recognize", onMiss: "continue", failure: "stop"
+        onMatch: "recognize", onMiss: "continue", failure: "skip"
       });
     }
     if (type === "waitClick") {
@@ -727,7 +727,7 @@
         asset: "", threshold: 0.9, region: "", timeout: 10000, poll: 300,
         offsetX: 0, offsetY: 0, afterWait: 0, stable: false,
         clickRetry: 2, retryGap: 300, missLimit: 0,
-        onMiss: "stop", failure: "stop"
+        onMiss: "skip", failure: "skip"
       });
     }
     if (type === "waitStable") {
@@ -750,7 +750,7 @@
     }
     if (type === "repeatClick") {
       Object.assign(node.props, {
-        x: 960, y: 540, count: 3, interval: 300, jitter: 0, duration: 50, failure: "stop"
+        x: 960, y: 540, count: 3, interval: 300, jitter: 0, duration: 50, failure: "skip"
       });
     }
     if (type === "waitEvent") {
@@ -774,7 +774,7 @@
       type: "switchCase",
       title: "命中分支",
       enabled: true,
-      props: { asset: "", threshold: 0.9, region: "", click: false, failure: "stop" },
+      props: { asset: "", threshold: 0.9, region: "", click: false, failure: "skip" },
       children: []
     };
   }
@@ -1287,7 +1287,7 @@
       }
       fields += numberField(node.type === "swipe" ? "滑动时长 ms" : "按下时长 ms", "duration", p.duration || 0);
       fields += retryFields(p);
-      fields += choiceField("操作失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "stop");
+      fields += choiceField("操作失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "skip");
     }
     if (node.type === "wait") fields += numberField("等待时间 ms", "duration", p.duration || 1000);
     if (node.type === "log") {
@@ -1325,7 +1325,7 @@
       fields += conditionFields(p);
       fields += fieldPair(numberField("最长等待 ms", "timeout", p.timeout || 10000), numberField("轮询间隔 ms", "poll", p.poll || 300));
       fields += retryFields(p);
-      fields += choiceField("超时后", "onTimeout", [["stop", "停止报错"], ["continue", "继续下一步"], ...failureActions()], p.onTimeout || "stop");
+      fields += choiceField("超时后", "onTimeout", [["stop", "停止报错"], ["skip", "记录跳过"], ["continue", "继续下一步"], ...failureActions()], p.onTimeout || "skip");
     }
     if (node.type === "waitImageAppear" || node.type === "waitImageGone") {
       fields += assetField(p.asset || "");
@@ -1333,7 +1333,7 @@
       fields += textField("识别区域 [X,Y,宽,高]", "region", p.region || "");
       fields += fieldPair(numberField("最长等待 ms", "timeout", p.timeout || 10000), numberField("轮询间隔 ms", "poll", p.poll || 300));
       fields += retryFields(p);
-      fields += choiceField("超时后", "onTimeout", [["stop", "停止报错"], ["continue", "继续下一步"], ...failureActions()], p.onTimeout || "stop");
+      fields += choiceField("超时后", "onTimeout", [["stop", "停止报错"], ["skip", "记录跳过"], ["continue", "继续下一步"], ...failureActions()], p.onTimeout || "skip");
     }
     if (node.type === "multiImage") {
       fields += choiceField("匹配方式", "matchMode", [["any", "任一命中"], ["all", "全部存在"]], p.matchMode || "any");
@@ -1344,7 +1344,7 @@
       fields += retryFields(p);
       fields += choiceField("未命中时", "onMiss", [["continue", "继续执行"], ["stop", "停止报错"], ...failureActions()], p.onMiss || "continue");
       if ((p.onMatch || "recognize") === "click") {
-        fields += choiceField("点击失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "stop");
+        fields += choiceField("点击失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "skip");
       }
     }
     if (node.type === "waitClick") {
@@ -1371,8 +1371,8 @@
       );
       fields += numberField("重试间隔 ms", "retryGap", p.retryGap ?? 300);
       fields += fieldNote("未命中上限 0 表示不限；点击失败会先重新定位，再按失败重试次数整体重试。");
-      fields += choiceField("未命中时", "onMiss", [["stop", "停止报错"], ["continue", "继续下一步"], ...failureActions()], p.onMiss || "stop");
-      fields += choiceField("重定位后仍点击失败", "failure", [["stop", "停止报错"], ["skip", "记录跳过"]], p.failure || "stop");
+      fields += choiceField("未命中时", "onMiss", [["stop", "停止报错"], ["skip", "记录跳过"], ["continue", "继续下一步"], ...failureActions()], p.onMiss || "skip");
+      fields += choiceField("重定位后仍点击失败", "failure", [["stop", "停止报错"], ["skip", "记录跳过"]], p.failure || "skip");
     }
     if (node.type === "waitStable") {
       fields += textField("检测区域 [X,Y,宽,高]", "region", p.region || "");
@@ -1442,7 +1442,7 @@
         numberField("按下时长 ms", "duration", p.duration ?? 50)
       );
       fields += retryFields(p);
-      fields += choiceField("失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "stop");
+      fields += choiceField("失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "skip");
     }
     if (node.type === "waitEvent") {
       fields += choiceField("等待方式", "mode", [
@@ -1486,7 +1486,7 @@
       fields += choiceField("命中后", "onMatch", [["recognize", "仅识别"], ["click", "点击命中位置"]], p.onMatch || "recognize");
       fields += choiceField("未命中时", "onMiss", [["continue", "继续执行"], ["stop", "停止报错"], ...failureActions()], p.onMiss || "continue");
       if ((p.onMatch || "recognize") === "click") {
-        fields += choiceField("点击失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "stop");
+        fields += choiceField("点击失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "skip");
       }
     }
     return `

@@ -58,7 +58,7 @@ object FlowModuleCatalog {
 
     /** 按照 Web 编辑器的默认值创建节点，保证新节点可被编译器直接接受。 */
     fun create(definition: Definition): JSONObject {
-        val props = JSONObject().put("failure", "stop")
+        val props = JSONObject().put("failure", "skip")
         val node = JSONObject()
             .put("id", FlowDocument.newId())
             .put("type", definition.type)
@@ -90,7 +90,7 @@ object FlowModuleCatalog {
                 if (definition.type == "image" || definition.type == "imageNearCenter") {
                     props.put("onMatch", "recognize").put("onMiss", "continue").put("region", "")
                 } else {
-                    props.put("region", "").put("onTimeout", "stop")
+                    props.put("region", "").put("onTimeout", "skip")
                 }
             }
             "text" -> props.put("text", "").put("match", "contains")
@@ -99,7 +99,7 @@ object FlowModuleCatalog {
             "waitCondition" -> {
                 props.put("conditionKind", "image").put("conditionValue", "")
                     .put("combine", "single").put("timeout", 10000).put("poll", 300)
-                    .put("onTimeout", "stop")
+                    .put("onTimeout", "skip")
             }
             "multiImage" -> {
                 props.put("images", JSONArray().put(JSONObject().put("asset", "").put("threshold", 0.9)))
@@ -111,7 +111,7 @@ object FlowModuleCatalog {
                     .put("timeout", 10000).put("poll", 300)
                     .put("offsetX", 0).put("offsetY", 0).put("afterWait", 0)
                     .put("stable", false).put("clickRetry", 2).put("retryGap", 300)
-                    .put("missLimit", 0).put("onMiss", "stop")
+                    .put("missLimit", 0).put("onMiss", "skip")
             }
             "anchor" -> props.put("name", "锚点1")
             "onError" -> {

@@ -106,7 +106,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                             NumberField(node, "duration", "按下时长 ms", 50, min = 0)
                         }
                         RetrySection(node)
-                        ParamSection { FailureField(node, "failure", "stop") }
+                        ParamSection { FailureField(node, "failure", "skip") }
                     }
                     "swipe" -> {
                         ParamSection("滑动坐标") {
@@ -121,7 +121,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                             NumberField(node, "duration", "滑动时长 ms", 300, min = 0)
                         }
                         RetrySection(node)
-                        ParamSection { FailureField(node, "failure", "stop") }
+                        ParamSection { FailureField(node, "failure", "skip") }
                     }
                     "repeatClick" -> {
                         ParamSection("点击位置") {
@@ -139,7 +139,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                             }
                         }
                         RetrySection(node)
-                        ParamSection { FailureField(node, "failure", "stop") }
+                        ParamSection { FailureField(node, "failure", "skip") }
                     }
                     "wait" -> ParamSection("等待") {
                         NumberField(node, "duration", "等待时间 ms", 1000, min = 0)
@@ -207,7 +207,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                             }
                             RetryFields(node)
                         }
-                        ParamSection { FailureField(node, "onTimeout", "stop", includeContinue = true) }
+                        ParamSection { FailureField(node, "onTimeout", "skip", includeContinue = true) }
                     }
                     "waitClick" -> WaitClickParams(node)
                     "multiImage" -> MultiImageParams(node)
@@ -609,7 +609,7 @@ private fun FlowEditorActivity.ImageParams(node: JSONObject, nearCenter: Boolean
         FailureField(node, "onMiss", "continue", includeContinue = true)
         if (props.optString("onMatch", "recognize") == "click") {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
-            FailureField(node, "failure", "stop")
+            FailureField(node, "failure", "skip")
         }
     }
 }
@@ -637,7 +637,7 @@ private fun FlowEditorActivity.TextParams(node: JSONObject) {
         FailureField(node, "onMiss", "continue", includeContinue = true)
         if (props.optString("onMatch", "recognize") == "click") {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
-            FailureField(node, "failure", "stop")
+            FailureField(node, "failure", "skip")
         }
     }
 }
@@ -654,7 +654,7 @@ private fun FlowEditorActivity.WaitConditionParams(node: JSONObject) {
         }
         RetryFields(node)
     }
-    ParamSection { FailureField(node, "onTimeout", "stop", includeContinue = true) }
+    ParamSection { FailureField(node, "onTimeout", "skip", includeContinue = true) }
 }
 
 @Composable
@@ -694,10 +694,10 @@ private fun FlowEditorActivity.WaitClickParams(node: JSONObject) {
         }
     }
     ParamSection {
-        FailureField(node, "onMiss", "stop", includeContinue = true)
+        FailureField(node, "onMiss", "skip", includeContinue = true)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
         ChoiceRow(node, "failure", "重定位后仍点击失败",
-            listOf("stop" to "停止报错", "skip" to "记录跳过"), "stop")
+            listOf("stop" to "停止报错", "skip" to "记录跳过"), "skip")
     }
 }
 
@@ -724,7 +724,7 @@ private fun FlowEditorActivity.MultiImageParams(node: JSONObject) {
         FailureField(node, "onMiss", "continue", includeContinue = true)
         if (props.optString("onMatch", "recognize") == "click") {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
-            FailureField(node, "failure", "stop")
+            FailureField(node, "failure", "skip")
         }
     }
 }

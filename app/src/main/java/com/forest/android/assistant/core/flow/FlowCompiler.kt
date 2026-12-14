@@ -501,7 +501,7 @@ function __flowMain() {
                     val command = if (type == "click")
                         "click(${number(properties, "x")}, ${number(properties, "y")}, ${number(properties, "duration", 50)})"
                     else "swipe(${number(properties, "x")}, ${number(properties, "y")}, ${number(properties, "endX")}, ${number(properties, "endY")}, ${number(properties, "duration", 300)})"
-                    val plan = failurePlan(properties, "failure", "stop", anchors)
+                    val plan = failurePlan(properties, "failure", "skip", anchors)
                     val retries = retriesOf(properties)
                     if (retries > 0) {
                         emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
@@ -524,7 +524,7 @@ function __flowMain() {
                     }
                     val clickEnabled = properties.optString("onMatch", "recognize") == "click"
                     val missPlan = failurePlan(properties, "onMiss", "continue", anchors)
-                    val clickPlan = failurePlan(properties, "failure", "stop", anchors)
+                    val clickPlan = failurePlan(properties, "failure", "skip", anchors)
                     val pointLike = type == "image" || type == "imageNearCenter"
                     val x = if (pointLike) "$variable.x" else "$variable.centerX()"
                     val y = if (pointLike) "$variable.y" else "$variable.centerY()"
@@ -559,7 +559,7 @@ function __flowMain() {
                     val interval = positive(properties, "poll", 300, 50)
                     val expression = "__flowWaitCondition(function() { return " +
                         condition(properties, templates) + "; }, $timeout, $interval)"
-                    val plan = failurePlan(properties, "onTimeout", "stop", anchors)
+                    val plan = failurePlan(properties, "onTimeout", "skip", anchors)
                     val retries = retriesOf(properties)
                     if (retries > 0) {
                         emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
@@ -582,7 +582,7 @@ function __flowMain() {
                         "__flowImage(${quoted(path)}, $timeout, $interval, $options)"
                     else "__flowWaitImageGone(${quoted(path)}, $timeout, $interval, $options)"
                     val message = if (type == "waitImageAppear") "等待图片出现超时" else "等待图片消失超时"
-                    val plan = failurePlan(properties, "onTimeout", "stop", anchors)
+                    val plan = failurePlan(properties, "onTimeout", "skip", anchors)
                     val retries = retriesOf(properties)
                     if (retries > 0) {
                         emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
@@ -605,7 +605,7 @@ function __flowMain() {
                     val expression = "__flowMultiImage($entries, ${quoted(mode)}, $timeout, $interval, { $regionOption })"
                     val clickEnabled = properties.optString("onMatch", "recognize") == "click"
                     val missPlan = failurePlan(properties, "onMiss", "continue", anchors)
-                    val clickPlan = failurePlan(properties, "failure", "stop", anchors)
+                    val clickPlan = failurePlan(properties, "failure", "skip", anchors)
                     val retries = retriesOf(properties)
                     if (retries > 0) {
                         if (clickEnabled) out.append(pad).append("var ${variable}_found = false;\n")
@@ -645,14 +645,14 @@ function __flowMain() {
                     val retryGap = positive(properties, "retryGap", 300, 50)
                     val missLimit = number(properties, "missLimit", 0)
                     val stable = properties.optBoolean("stable", false)
-                    val failure = properties.optString("failure", "stop")
+                    val failure = properties.optString("failure", "skip")
                     require(failure == "stop" || failure == "skip") { "点击失败处理不合法" }
                     val options = "{ threshold: ${threshold(properties)}${region(properties)}, " +
                         "offsetX: $offsetX, offsetY: $offsetY, afterWait: $afterWait, " +
                         "stable: $stable, clickRetry: $clickRetry, retryGap: $retryGap, " +
                         "missLimit: $missLimit, failure: ${quoted(failure)} }"
                     val expression = "__flowWaitClick(${quoted(path)}, $timeout, $interval, $options)"
-                    val plan = failurePlan(properties, "onMiss", "stop", anchors)
+                    val plan = failurePlan(properties, "onMiss", "skip", anchors)
                     val retries = retriesOf(properties)
                     if (retries > 0) {
                         emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
@@ -710,7 +710,7 @@ function __flowMain() {
                         require(asset.isNotBlank()) { "图片分支存在未选择的图片" }
                         val casePath = imagePath(asset).also { templates.add(it) }
                         val click = caseProps.optBoolean("click", false)
-                        val failure = caseProps.optString("failure", "stop")
+                        val failure = caseProps.optString("failure", "skip")
                         require(failure == "stop" || failure == "skip") { "点击失败处理不合法" }
                         val regionValue = regionValues(caseProps)
                         "{ path: ${quoted(casePath)}, threshold: ${threshold(caseProps)}" +
@@ -768,7 +768,7 @@ function __flowMain() {
                     val jitter = number(properties, "jitter", 0)
                     require(jitter <= 200) { "随机抖动不能超过 200" }
                     val duration = number(properties, "duration", 50)
-                    val plan = failurePlan(properties, "failure", "stop", anchors)
+                    val plan = failurePlan(properties, "failure", "skip", anchors)
                     val x = number(properties, "x", 0)
                     val y = number(properties, "y", 0)
                     val retries = retriesOf(properties)
