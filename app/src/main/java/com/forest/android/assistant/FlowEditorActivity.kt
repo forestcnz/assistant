@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -110,6 +111,10 @@ internal class FlowEditorDraft : ViewModel() {
     var importing by mutableStateOf(false)
     /** 当前会话折叠的容器 ID；只影响大纲显示，不写入 flow.json。 */
     var collapsedIds by mutableStateOf<Set<String>>(emptySet())
+    /** 大纲滚动位置；进入参数页时列表会被销毁，放在这里才能在返回后停留在原来的位置。 */
+    val listState = LazyListState()
+    /** 返回大纲后需要滚动到的步骤 ID；新增或复制步骤时用于定位新节点。 */
+    var outlineFocusId by mutableStateOf<String?>(null)
 }
 
 /**
@@ -381,7 +386,16 @@ class FlowEditorActivity : ComponentActivity() {
                         val rows = remember(draft.version, draft.document, draft.collapsedIds) {
                             draft.document?.let { outlineRows(it, draft.collapsedIds) }.orEmpty()
                         }
+                        // 新增或复制步骤后返回大纲时滚动到新节点；普通编辑不设置目标，直接复用上次滚动位置。
+                        val focusId = draft.outlineFocusId
+                        LaunchedEffect(focusId, rows) {
+                            if (focusId == null) return@LaunchedEffect
+                            val index = rows.indexOfFirst { it.key == "step:$focusId" }
+                            if (index >= 0) draft.listState.scrollToItem(index)
+                            if (draft.outlineFocusId == focusId) draft.outlineFocusId = null
+                        }
                         LazyColumn(
+                            state = draft.listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(start = 15.dp, end = 15.dp, top = 4.dp, bottom = 28.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -677,7 +691,11 @@ class FlowEditorActivity : ComponentActivity() {
             draft.insertTarget = null
             // 插入到折叠容器时自动展开，返回大纲后能直接看到新步骤。
             expandPath(target.parentId)
-            newId?.let { draft.editingId = it }
+            newId?.let {
+                draft.editingId = it
+                // 返回大纲后滚动到刚插入的步骤，而不是回到列表顶部。
+                draft.outlineFocusId = it
+            }
         }
     }
 
@@ -705,7 +723,10 @@ class FlowEditorActivity : ComponentActivity() {
                         draft.dirty = true
                         draft.version++
                         draft.actionId = null
-                        draft.editingId = copy.node.optString("id")
+                        val copyId = copy.node.optString("id")
+                        draft.editingId = copyId
+                        // 复制后定位到副本，返回大纲时不会跳回顶部。
+                        draft.outlineFocusId = copyId
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
