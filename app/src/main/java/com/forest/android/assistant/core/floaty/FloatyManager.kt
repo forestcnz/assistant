@@ -180,6 +180,9 @@ object FloatyManager {
     @Volatile
     private var runningProgress: String? = null
 
+    /** 运行条上的「停止」按钮：触摸事件统一由胶囊处理，避免从停止区域起手拖动时被当成点击 */
+    private var runningStopView: View? = null
+
     /** 点击停止按钮时的回调。 */
     @Volatile
     var onStopClicked: (() -> Unit)? = null
@@ -353,6 +356,10 @@ object FloatyManager {
                     startX = params.x
                     startY = params.y
                     moved = false
+                    // 从「停止」按钮起手时先给按压反馈；真正触发停止要等抬手且没有发生拖动。
+                    runningStopView?.let { stop ->
+                        stop.isPressed = runningTask != null && isPointInsideView(stop, event.rawX, event.rawY)
+                    }
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -360,6 +367,8 @@ object FloatyManager {
                     val dy = (event.rawY - downY).toInt()
                     if (moved || dx * dx + dy * dy > slopSq) {
                         moved = true
+                        // 一旦进入拖动就取消停止按钮的按压态，松手也不会触发停止。
+                        runningStopView?.isPressed = false
                         if (runningOnDown) {
                             val screenNow = realScreenSize(context)
                             val barW = runningBarWidth(context, screenNow.x)
@@ -384,14 +393,23 @@ object FloatyManager {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    val stop = runningStopView
                     when {
                         moved -> settleAfterDrag(context, wm, capsule, params)
-                        // 运行态点击横条其他区域不再展开任何面板，只保留拖动与停止按钮。
-                        runningOnDown || runningTask != null -> Unit
+                        // 运行态点击横条：只有「停止」按钮区域在未拖动时触发停止，
+                        // 其余区域不再展开任何面板，只保留拖动与停止按钮。
+                        runningOnDown || runningTask != null -> {
+                            if (runningOnDown && runningTask != null && stop != null &&
+                                isPointInsideView(stop, event.rawX, event.rawY)
+                            ) {
+                                stop.performClick()
+                            }
+                        }
                         // 半隐藏贴边第一次点击：先完整弹出，下一次点击才展开面板
                         popOutIfDocked(context, wm, capsule, params) -> Unit
                         else -> toggleTaskPanel(context, wm)
                     }
+                    stop?.isPressed = false
                     runningOnDown = false
                     true
                 }
@@ -399,6 +417,7 @@ object FloatyManager {
                     // 手势被系统打断（来电/通知栏/多指）：收回到合法位置，避免悬浮球留在屏幕外找不回来
                     if (moved) settleAfterDrag(context, wm, capsule, params)
                     moved = false
+                    runningStopView?.isPressed = false
                     runningOnDown = false
                     true
                 }
@@ -570,6 +589,7 @@ object FloatyManager {
     private fun renderCapsule(context: Context, reposition: Boolean = true) {
         val capsule = capsuleView ?: return
         capsule.removeAllViews()
+        runningStopView = null
         val task = runningTask
         if (task == null) {
             capsuleParams?.let { params ->
@@ -770,19 +790,24 @@ object FloatyManager {
                 },
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             )
+            val stopView = textView(context, "停止", 12f, COLOR_ON_PRIMARY).apply {
+                gravity = Gravity.CENTER
+                typeface = Typeface.DEFAULT_BOLD
+                isSingleLine = true
+                includeFontPadding = false
+                minimumHeight = (24 * d).toInt()
+                setPadding((8 * d).toInt(), (2 * d).toInt(), (8 * d).toInt(), (2 * d).toInt())
+                background = panelTouchBackground(roundedBackground(COLOR_STOP, 8 * d, 0f, 0))
+                contentDescription = "停止任务"
+                isFocusable = true
+                setOnClickListener { onStopClicked?.invoke() }
+                // 点击由外层胶囊统一判定：子视图不消费触摸，从停止区域起手拖动也能移动运行条，
+                // 松手时只有未发生拖动且落在该区域内才 performClick 触发停止。
+                isClickable = false
+            }
+            runningStopView = stopView
             addView(
-                textView(context, "停止", 12f, COLOR_ON_PRIMARY).apply {
-                    gravity = Gravity.CENTER
-                    typeface = Typeface.DEFAULT_BOLD
-                    isSingleLine = true
-                    includeFontPadding = false
-                    minimumHeight = (24 * d).toInt()
-                    setPadding((8 * d).toInt(), (2 * d).toInt(), (8 * d).toInt(), (2 * d).toInt())
-                    background = panelTouchBackground(roundedBackground(COLOR_STOP, 8 * d, 0f, 0))
-                    contentDescription = "停止任务"
-                    isFocusable = true
-                    setOnClickListener { onStopClicked?.invoke() }
-                },
+                stopView,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     marginStart = (6 * d).toInt()
                 }
@@ -810,6 +835,14 @@ object FloatyManager {
         setColor(color)
         cornerRadius = radiusPx
         if (strokePx > 0f) setStroke(strokePx.toInt().coerceAtLeast(1), strokeColor)
+    }
+
+    /** 判断屏幕坐标（rawX/rawY）是否落在指定视图内，用于运行条点击区域的命中检测。 */
+    private fun isPointInsideView(view: View, rawX: Float, rawY: Float): Boolean {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return rawX >= location[0] && rawX < location[0] + view.width &&
+            rawY >= location[1] && rawY < location[1] + view.height
     }
 
     /** 按钮和任务格子使用有界水波纹，让点选反馈与圆角轮廓一致。 */
