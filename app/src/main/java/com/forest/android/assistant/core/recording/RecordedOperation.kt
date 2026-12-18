@@ -56,7 +56,11 @@ data class RecordedOperation(
     }
 }
 
-/** 只使用项目已支持的 API；findImage 返回模板中心，而不是左上角。 */
+/**
+ * 只使用项目已支持的 API；findImage 返回模板中心，而不是左上角。
+ * 旧版录制脚本生成器：仅保留给历史快照/旧测试参考。
+ * 新录制流程统一由 [RecordingFlow] 生成 flow.json，再交给 FlowCompiler 按需编译 task.js。
+ */
 object RecordingScript {
     fun generate(
         width: Int,

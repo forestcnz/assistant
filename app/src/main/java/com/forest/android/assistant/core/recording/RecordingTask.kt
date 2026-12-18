@@ -2,6 +2,7 @@ package com.forest.android.assistant.core.recording
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.forest.android.assistant.core.flow.FlowCompiler
 import com.forest.android.assistant.core.task.TaskManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -10,9 +11,9 @@ import java.io.IOException
 
 /**
  * 录制任务落盘：
- * - 每成功一步只更新 recording.json（单文件轻量快照，不加 fsync），不再重写配置与脚本；
- * - 暂停和完成时调用 [persist] 生成 config.json 与 task.js；
- * - 进程意外退出后由 [recoverPending] 用 recording.json 补全缺失的脚本与配置，
+ * - 每成功一步只更新 recording.json（单文件轻量快照，不加 fsync），不再重写配置与流程；
+ * - 暂停和完成时调用 [persist] 生成 config.json 与 flow.json（task.js 由流程编译器按需生成）；
+ * - 进程意外退出后由 [recoverPending] 用 recording.json 补全缺失的流程与配置，
  *   已录制的任务仍然存在。
  */
 class RecordingTask(
@@ -82,17 +83,19 @@ class RecordingTask(
         writeAtomic(File(directory, "recording.json"), recordingJson(current).toString(2))
     }
 
-    /** 生成完整任务文件（recording.json + config.json + task.js），暂停和完成时调用 */
+    /** 生成完整录制文件（recording.json + config.json + flow.json），暂停和完成时调用 */
     @Synchronized
     fun persist() {
         // 先取一份快照：写文件期间新步骤可能继续追加
         val current = steps
         if (current.isEmpty()) return
+        val flow = RecordingFlow.build(width, height, current, mode, searchRegionWidth, searchRegionHeight, trailingDelayMs)
+        // 提前校验流程可编译，避免确认保存时才发现流程不可用。
+        FlowCompiler.compile(flow)
         writeAtomic(File(directory, "recording.json"), recordingJson(current).toString(2))
         writeAtomic(File(directory, "config.json"), configJson(current).toString(2))
-        // task.js 最后写入：任务列表只展示已经具备配置和素材的可运行任务。
-        writeAtomic(File(directory, "task.js"),
-            RecordingScript.generate(width, height, current, mode, searchRegionWidth, searchRegionHeight, trailingDelayMs))
+        // flow.json 最后写入：录制只生成流程源文件，task.js 在保存为任务后由 FlowCompiler 派生。
+        writeAtomic(File(directory, "flow.json"), flow.toString(2) + "\n")
     }
 
     fun discardIfEmpty() {
@@ -136,7 +139,7 @@ class RecordingTask(
     companion object {
         /**
          * 进程重启后补全未完成落盘的录制任务：
-         * recording.json 比 task.js 新（或脚本缺失）时，用快照重建脚本与配置。
+         * recording.json 比 flow.json 新（或流程缺失）时，用快照重建流程与配置。
          * 普通任务没有 recording.json，不受影响。
          */
         fun recoverPending(context: Context) {
@@ -158,10 +161,24 @@ class RecordingTask(
         internal fun recoverOne(dir: File) {
             val snapshotFile = File(dir, "recording.json")
             if (!snapshotFile.isFile) return
+            val flowFile = File(dir, "flow.json")
             val script = File(dir, "task.js")
-            // 脚本已是最新（暂停/完成时写过）就无需恢复
-            if (script.isFile && script.lastModified() >= snapshotFile.lastModified()) return
+            val pending = File(dir, TaskManager.PENDING_REVIEW_MARKER).isFile
+            val flowFresh = flowFile.isFile && flowFile.lastModified() >= snapshotFile.lastModified()
+            if (flowFresh) {
+                // 流程已是最新：待确认录制无需脚本；已确认任务只需补齐由流程派生的 task.js。
+                if (pending) return
+                val generated = FlowCompiler.compile(JSONObject(flowFile.readText()))
+                if (!script.isFile || script.readText() != generated) writeAtomic(script, generated)
+                return
+            }
+            // 旧版已保存的录制任务没有 flow.json，task.js 已是最新时不强行改写为流程任务。
+            if (!pending && !flowFile.isFile && script.isFile && script.lastModified() >= snapshotFile.lastModified()) return
             val snapshot = parseRecording(snapshotFile) ?: return
+            val flow = RecordingFlow.build(snapshot.width, snapshot.height, snapshot.steps, snapshot.mode,
+                snapshot.searchRegionWidth, snapshot.searchRegionHeight, snapshot.trailingDelayMs)
+            // 先编译校验，确保恢复出的流程可以正常保存或运行。
+            val generated = FlowCompiler.compile(flow)
             File(dir, "config.json").let { config ->
                 writeAtomic(config, JSONObject().apply {
                     put("name", dir.name)
@@ -170,8 +187,9 @@ class RecordingTask(
                     put("loop", JSONObject().put("count", 1).put("interval", 0))
                 }.toString(2))
             }
-            writeAtomic(script, RecordingScript.generate(snapshot.width, snapshot.height,
-                snapshot.steps, snapshot.mode, snapshot.searchRegionWidth, snapshot.searchRegionHeight, snapshot.trailingDelayMs))
+            writeAtomic(flowFile, flow.toString(2) + "\n")
+            // 只有已经确认保存的任务才补写派生脚本；待确认录制保持仅有流程 JSON。
+            if (!pending) writeAtomic(script, generated)
         }
 
         private fun parseRecording(file: File): Snapshot? = runCatching {

@@ -29,7 +29,7 @@ class App : Application() {
         AccessibilityGuard.start(this)   // 无障碍掉线守护：掉线提示 + 自动引导重开
         ApiDocs.writeDts(this)      // 生成 files/api/script-js.d.ts
 
-        // 进程重启后补全崩溃前只写了 recording.json 的录制任务（重建 task.js/配置），
+        // 进程重启后补全崩溃前只写了 recording.json 的录制任务（重建 flow.json/配置），
         // 放到后台线程，避免拖慢启动
         thread(start = true, isDaemon = true, name = "recording-recover") {
             runCatching { RecordingTask.recoverPending(this) }

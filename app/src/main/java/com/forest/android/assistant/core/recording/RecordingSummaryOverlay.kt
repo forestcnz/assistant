@@ -63,7 +63,6 @@ import com.forest.android.assistant.R
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.floaty.FloatyManager
 import com.forest.android.assistant.core.floaty.overlayWindowType
-import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.ui.AppIcon
 import com.forest.android.assistant.ui.AppPalette
 import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
@@ -271,10 +270,9 @@ private class SummaryState(
         get() {
             val trimmed = name.trim()
             return when {
-                trimmed.isBlank() -> "请输入任务名称"
+                trimmed.isBlank() -> "请输入名称"
                 trimmed.length > 50 || trimmed.startsWith('.') || name.any { it == '/' || it == '\\' || it.isISOControl() } ->
                     "请输入合法名称，最多 50 个字符"
-                trimmed != original && TaskManager.taskDir(app, trimmed).exists() -> "同名任务已存在"
                 else -> null
             }
         }
@@ -291,18 +289,36 @@ private class SummaryState(
         }
     }
 
-    fun save() {
+    /** 保存为流程任务；task.js 由 FlowCompiler 从录制流程派生。 */
+    fun saveAsTask() {
         if (busy || loading || nameError != null) return
         busy = true
         error = null
         scope.launch {
             try {
-                val target = name.trim()
-                withContext(Dispatchers.IO) {
-                    if (target != original) TaskManager.renameTask(app, original, target).getOrThrow()
-                    RecordingReview.finish(app, target)
-                }
+                val target = withContext(Dispatchers.IO) { RecordingReview.saveAsTask(app, original, name) }
                 ScriptRunner.appendLog("录制已保存：$target")
+                onDone()
+            } catch (e: Exception) {
+                error = e.message ?: "操作失败，请重试"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** 保存为流程代码片段，保存成功后清理待确认录制目录。 */
+    fun saveAsSnippet() {
+        if (busy || loading || nameError != null) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val description = summary?.let { "${it.mode}录制 · ${it.steps} 步" }.orEmpty()
+                val info = withContext(Dispatchers.IO) {
+                    RecordingReview.saveAsSnippet(app, original, name, description)
+                }
+                ScriptRunner.appendLog("录制已保存为代码片段：${info.name}")
                 onDone()
             } catch (e: Exception) {
                 error = e.message ?: "操作失败，请重试"
@@ -372,12 +388,22 @@ private fun ColumnScope.SummaryBody(state: SummaryState, compact: Boolean) {
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
                 Text("完成录制", fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold)
                 if (!compact) Text(
-                    "保存为可重复执行的任务",
+                    "保存为任务或代码片段",
                     fontSize = 9.sp,
                     lineHeight = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
+            }
+            // 放弃入口收进标题栏，为保存为任务/代码片段两个主操作留出横向空间。
+            TextButton(
+                enabled = !state.busy && !state.loading,
+                onClick = { state.confirmingDiscard = true },
+                modifier = Modifier.height(32.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+            ) {
+                Text("放弃", fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -422,7 +448,7 @@ private fun ColumnScope.SummaryBody(state: SummaryState, compact: Boolean) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(8.dp))
                 DesignField(
-                    "任务名称", state.name, { state.name = it },
+                    "任务 / 片段名称", state.name, { state.name = it },
                     if (compact || state.error != null) "" else "最多 50 字，保存后可修改。",
                     error = state.nameError, compact = true
                 )
@@ -439,16 +465,17 @@ private fun ColumnScope.SummaryBody(state: SummaryState, compact: Boolean) {
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
-            SummaryAction("放弃这次录制", enabled = !state.busy && !state.loading) {
-                state.confirmingDiscard = true
-            }
+            SummaryAction(
+                "保存为代码片段",
+                enabled = state.summary != null && !state.busy && !state.loading && state.nameError == null
+            ) { state.saveAsSnippet() }
         }
         Box(Modifier.weight(1f)) {
             SummaryAction(
                 if (state.busy) "正在处理…" else "保存为任务",
                 enabled = state.summary != null && !state.busy && !state.loading && state.nameError == null,
                 primary = true
-            ) { state.save() }
+            ) { state.saveAsTask() }
         }
     }
 }
@@ -480,7 +507,7 @@ private fun SummaryAction(label: String, enabled: Boolean, primary: Boolean = fa
 private fun DiscardConfirm(state: SummaryState) {
     Text("放弃这次录制？", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
     Text(
-        "将删除本次录制的步骤、脚本和素材。",
+        "将删除本次录制的步骤、流程和素材。",
         fontSize = 11.sp,
         lineHeight = 18.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

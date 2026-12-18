@@ -43,6 +43,7 @@
     common: [
       ["click", "点击", "坐标操作"],
       ["swipe", "滑动", "起点与终点"],
+      ["gesture", "轨迹手势", "按轨迹点滑动"],
       ["repeatClick", "连续点击", "同一位置点多次"],
       ["wait", "等待", "设置停留时间"],
       ["log", "记录日志", "输出运行信息"]
@@ -99,6 +100,8 @@
   let libraryView = "modules";
   let templates = [];
   let templatesError = "";
+  let snippets = [];
+  let snippetsError = "";
   let templateReturnState = null;
   let insertTarget = { parentId: null, slot: "children", index: Number.MAX_SAFE_INTEGER };
   const expanded = new Set();
@@ -266,6 +269,7 @@
       taskOrderRevision = Number(data.orderRevision) || 0;
       groups = data.groups || [];
       if (data.templates) templates = data.templates;
+      if (data.snippets) snippets = data.snippets;
       if (!groups.some(group => group.id === activeGroupId)) activeGroupId = groups[0]?.id || "";
       renderTaskList();
       renderGroupsPage();
@@ -679,6 +683,7 @@
     };
     if (type === "click") Object.assign(node.props, { x: 960, y: 540, duration: 50 });
     if (type === "swipe") Object.assign(node.props, { x: 960, y: 800, endX: 960, endY: 300, duration: 300 });
+    if (type === "gesture") Object.assign(node.props, { points: [[960, 800], [960, 300]], duration: 300 });
     if (type === "wait") node.props.duration = 1000;
     if (type === "log") Object.assign(node.props, { text: "流程运行完成", level: "info" });
     if (type === "repeat") {
@@ -725,7 +730,7 @@
     if (type === "waitClick") {
       Object.assign(node.props, {
         asset: "", threshold: 0.9, region: "", timeout: 10000, poll: 300,
-        offsetX: 0, offsetY: 0, afterWait: 0, stable: false,
+        offsetX: 0, offsetY: 0, afterWait: 0, stable: false, duration: 50,
         clickRetry: 2, retryGap: 300, missLimit: 0,
         onMiss: "skip", failure: "skip"
       });
@@ -810,6 +815,7 @@
       case "repeat": return `轮间隔 ${p.interval || 0} ms · ${(node.children || []).length} 个步骤`;
       case "click": return `X ${p.x || 0} / Y ${p.y || 0}`;
       case "swipe": return `滑动 ${p.duration || 300} ms`;
+      case "gesture": return `${(p.points || []).length} 个轨迹点 · ${p.duration || 300} ms`;
       case "wait": return `等待 ${p.duration || 1000} ms`;
       case "condition": return `${p.conditionKind === "text" ? "文字存在" : "图片存在"} · ${p.conditionValue || "未设置"}`;
       case "image": return `${p.asset || "未选择素材"} · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
@@ -819,7 +825,7 @@
       case "waitImageAppear": return `${p.asset || "未选择素材"} · 出现后继续`;
       case "waitImageGone": return `${p.asset || "未选择素材"} · 消失后继续`;
       case "multiImage": return `${(p.images || []).length} 张图片 · ${p.matchMode === "all" ? "全部存在" : "任一命中"}`;
-      case "waitClick": return `${p.asset || "未选择素材"} · ${Number(p.timeout) > 0 ? `最长 ${p.timeout || 10000} ms` : "一直等待"}${p.stable ? " · 点击后等稳定" : ""}`;
+      case "waitClick": return `${p.asset || "未选择素材"} · ${Number(p.timeout) > 0 ? `最长 ${p.timeout || 10000} ms` : "一直等待"}${p.stable ? " · 点击后等稳定" : ""}${p.duration ? ` · 按下 ${p.duration} ms` : ""}`;
       case "waitStable": return `画面稳定 · 最长 ${p.timeout ?? 10000} ms`;
       case "imageSwitch": return `${(node.children || []).filter(c => c.type === "switchCase").length} 个命中分支 · 超时 ${p.timeout ?? 5000} ms`;
       case "switchCase": return `${String(p.asset || "").replace(/^images[\\/]/, "") || "未选择素材"}${p.click ? " · 命中后点击" : ""}`;
@@ -882,7 +888,7 @@
   }
 
   function nodeSymbol(type) {
-    return ({ click: "⌖", swipe: "↗", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", imageNearCenter: "◎", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", multiImage: "▦", sequence: "≡", log: "≡", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
+    return ({ click: "⌖", swipe: "↗", gesture: "〰", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", imageNearCenter: "◎", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", multiImage: "▦", sequence: "≡", log: "≡", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
   }
 
   function listAt(parentId, slot) {
@@ -1002,7 +1008,7 @@
           <h3 class="panel-title">模块库</h3>
           <p class="panel-sub">插入到 ${targetLabel(insertTarget)}</p>
           ${renderLibraryViewTabs()}
-          ${libraryView === "templates" ? renderTemplateCards() : `${renderCategoryTabs()}<div class="library-grid">${renderLibraryCards(category)}</div>`}
+          ${renderLibraryContent()}
           <p class="panel-sub" style="margin-top:10px">拖到流程插入线添加；步骤可拖动左侧把手排序。</p>
         </aside>
         <section class="flow-canvas" tabindex="0" aria-label="流程画布">
@@ -1277,15 +1283,21 @@
     const node = found.node;
     const p = nodeProperties(node);
     let fields = "";
-    if (["click", "swipe"].includes(node.type)) {
-      fields += fieldPair(
-        numberField(node.type === "swipe" ? "起点 X" : "X 坐标", "x", p.x || 0),
-        numberField(node.type === "swipe" ? "起点 Y" : "Y 坐标", "y", p.y || 0)
-      );
-      if (node.type === "swipe") {
-        fields += fieldPair(numberField("终点 X", "endX", p.endX || 0), numberField("终点 Y", "endY", p.endY || 0));
+    if (["click", "swipe", "gesture"].includes(node.type)) {
+      if (node.type === "gesture") {
+        fields += numberField("手势时长 ms", "duration", p.duration ?? 300, 60000, 1);
+        const points = (Array.isArray(p.points) ? p.points : []).map(point => `${point[0]},${point[1]}`).join("; ");
+        fields += `<label class="field"><span>轨迹点（x,y；用分号分隔）</span><textarea class="input" rows="3" data-gesture-points>${esc(points)}</textarea></label>`;
+      } else {
+        fields += fieldPair(
+          numberField(node.type === "swipe" ? "起点 X" : "X 坐标", "x", p.x || 0),
+          numberField(node.type === "swipe" ? "起点 Y" : "Y 坐标", "y", p.y || 0)
+        );
+        if (node.type === "swipe") {
+          fields += fieldPair(numberField("终点 X", "endX", p.endX || 0), numberField("终点 Y", "endY", p.endY || 0));
+        }
+        fields += numberField(node.type === "swipe" ? "滑动时长 ms" : "按下时长 ms", "duration", p.duration || 0);
       }
-      fields += numberField(node.type === "swipe" ? "滑动时长 ms" : "按下时长 ms", "duration", p.duration || 0);
       fields += retryFields(p);
       fields += choiceField("操作失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "skip");
     }
@@ -1360,6 +1372,7 @@
         numberField("点击偏移 X", "offsetX", p.offsetX || 0, null, -2000),
         numberField("点击偏移 Y", "offsetY", p.offsetY || 0, null, -2000)
       );
+      fields += numberField("按下时长 ms", "duration", p.duration ?? 50, 60000, 1);
       fields += choiceField("点击后等待", "stable", [["false", "固定时长"], ["true", "等界面稳定"]], p.stable ? "true" : "false");
       fields += fieldPair(
         numberField("点击后等待 ms", "afterWait", p.afterWait ?? 0),
@@ -1667,7 +1680,7 @@
       </div>
       <div class="modal-body">
         ${renderLibraryViewTabs()}
-        <div class="library-modal-grid${libraryView === "templates" ? " template-modal-grid" : ""}" style="margin-top:12px">${libraryView === "templates" ? renderTemplateCards() : `${renderCategoryTabs()}${renderLibraryCards(category)}`}</div>
+        <div class="library-modal-grid${libraryView !== "modules" ? " template-modal-grid" : ""}" style="margin-top:12px">${renderLibraryContent()}</div>
         <p class="panel-sub" style="margin-top:12px">按住卡片右侧把手，拖到画布中的插入位置。</p>
       </div>`);
   }
@@ -1775,8 +1788,25 @@
       : `<div class="inspector-empty">${query ? "没有匹配的模板" : "暂无模板，点击＋创建"}</div>`;
   }
 
+  async function loadSnippets() {
+    try {
+      const result = await api("/api/flow-snippets");
+      snippets = result.snippets || [];
+      snippetsError = "";
+    } catch (error) {
+      snippetsError = error.message;
+      throw error;
+    }
+  }
+
   function renderLibraryViewTabs() {
-    return `<div class="segmented library-view-tabs"><button data-library-view="modules" class="${libraryView === "modules" ? "active" : ""}">基础模块</button><button data-library-view="templates" class="${libraryView === "templates" ? "active" : ""}">常用模板</button></div>`;
+    return `<div class="segmented library-view-tabs"><button data-library-view="modules" class="${libraryView === "modules" ? "active" : ""}">基础模块</button><button data-library-view="templates" class="${libraryView === "templates" ? "active" : ""}">常用模板</button><button data-library-view="snippets" class="${libraryView === "snippets" ? "active" : ""}">代码片段</button></div>`;
+  }
+
+  function renderLibraryContent() {
+    if (libraryView === "templates") return renderTemplateCards();
+    if (libraryView === "snippets") return renderSnippetCards();
+    return `${renderCategoryTabs()}<div class="library-grid">${renderLibraryCards(category)}</div>`;
   }
 
   function renderTemplateCards() {
@@ -1788,6 +1818,22 @@
           <strong>${esc(entry.name)}</strong><small>${esc(entry.description || (entry.nodeCount ? `${entry.nodeCount} 个模块` : "空模板，请在模板管理中编辑"))}</small>
         </div>
         ${entry.nodeCount ? `<span class="library-drag" data-template-drag="${esc(entry.id)}" title="拖入流程" aria-label="拖入 ${esc(entry.name)}">⠿</span>` : ""}
+      </div>`).join("")}</div>`;
+  }
+
+  /** 录制保存的代码片段库：卡片只拖拽插入，删除按钮单独处理。 */
+  function renderSnippetCards() {
+    if (snippetsError) return `<div class="inspector-empty">${esc(snippetsError)}<button class="secondary-button" data-refresh-snippets>重试</button></div>`;
+    if (!snippets.length) return '<p class="template-empty">录制完成时选择「保存为代码片段」，之后可在这里拖入当前流程。</p>';
+    return `<div class="template-cards">${snippets.map(entry => `
+      <div class="library-card template-card snippet-card" data-snippet-card="${esc(entry.id)}" ${entry.nodeCount ? "" : 'aria-disabled="true"'}>
+        <div class="library-card-button">
+          <strong>${esc(entry.name)}</strong><small>${esc(entry.description || (entry.nodeCount ? `${entry.nodeCount} 个步骤` : "空代码片段"))}</small>
+        </div>
+        <div class="template-card-actions">
+          <button type="button" data-delete-snippet="${esc(entry.id)}">删除</button>
+        </div>
+        ${entry.nodeCount ? `<span class="library-drag" data-snippet-drag="${esc(entry.id)}" title="拖入流程" aria-label="拖入 ${esc(entry.name)}">⠿</span>` : ""}
       </div>`).join("")}</div>`;
   }
 
@@ -1918,6 +1964,35 @@
     else dom.content.innerHTML = "";
     renderTaskList();
     renderTemplateList();
+  }
+
+  async function insertSnippet(id, targetOverride = null) {
+    const entry = snippets.find(item => item.id === id);
+    if (!entry || !entry.nodeCount || !flow || mode !== "flow") return;
+    const target = { ...(targetOverride || insertTarget) };
+    if (!listAt(target.parentId, target.slot)) return;
+    await perform(async () => {
+      const result = await api(`/api/flow-snippets/${encodeURIComponent(id)}/insert`, {
+        method: "POST", headers: current.templateId ? { "If-Match": String(current.revision) } : {},
+        body: JSON.stringify({ targetTask: current.templateId ? undefined : current.name, targetTemplate: current.templateId })
+      });
+      const nodes = result.document.nodes.map(deepCopyWithIds);
+      if (!nodes.length) return toast("代码片段中没有可插入的步骤");
+      const list = listAt(target.parentId, target.slot);
+      if (!list) throw new Error("插入位置已变化，请重试");
+      pushFlowUndoSnapshot();
+      list.splice(Math.min(target.index, list.length), 0, ...nodes);
+      if (target.parentId) expanded.add(target.parentId);
+      nodes.forEach(node => expanded.add(node.id));
+      selectedId = nodes[0].id;
+      // 片段素材已复制到当前任务/模板，清空缓存后缩略图会重新读取新素材。
+      assets = null;
+      setDirty(true);
+      closeModal();
+      renderFlowEditor();
+      revealCanvasNode(nodes[0].id);
+      toast(`已插入代码片段「${entry.name}」`);
+    });
   }
 
   async function insertTemplate(id, targetOverride = null) {
@@ -2777,11 +2852,31 @@
       if (libraryView === "templates") return perform(async () => {
         try { await loadTemplates(); } finally { refreshLibraryView(); }
       });
+      if (libraryView === "snippets") return perform(async () => {
+        try { await loadSnippets(); } finally { refreshLibraryView(); }
+      });
       return refreshLibraryView();
     }
     if (target.closest("[data-refresh-templates]")) return perform(async () => {
       try { await loadTemplates(); } finally { refreshLibraryView(); }
     });
+    if (target.closest("[data-refresh-snippets]")) return perform(async () => {
+      try { await loadSnippets(); } finally { refreshLibraryView(); }
+    });
+    const deleteSnippet = target.closest("[data-delete-snippet]");
+    if (deleteSnippet) {
+      const entry = snippets.find(item => item.id === deleteSnippet.dataset.deleteSnippet);
+      if (!entry) return;
+      if (!confirm(`删除代码片段「${entry.name}」？已插入流程中的步骤会保留。`)) return;
+      return perform(async () => {
+        await api(`/api/flow-snippets/${encodeURIComponent(entry.id)}`, {
+          method: "DELETE", headers: { "If-Match": String(entry.revision) }
+        });
+        await loadSnippets();
+        refreshLibraryView();
+        toast("代码片段已删除");
+      });
+    }
     if (target.closest("#exit-template")) {
       if (confirmDiscard()) restoreTaskEditor();
       return;
@@ -3046,6 +3141,23 @@
       const key = event.target.dataset.prop;
       const value = event.target.dataset.number ? Number(event.target.value) : event.target.value;
       updateNodeProperty(key, value);
+    } else if (event.target.matches("[data-gesture-points]")) {
+      // 轨迹点以分号或换行分隔，每项为 x,y；解析失败时保留原值并提示。
+      const points = event.target.value.split(/[;\n]+/).map(part => part.trim()).filter(Boolean).map(part => {
+        const values = part.split(/[,\s]+/).filter(Boolean).map(Number);
+        return values.length >= 2 && values.slice(0, 2).every(value => Number.isFinite(value) && value >= 0)
+          ? [Math.round(values[0]), Math.round(values[1])]
+          : null;
+      });
+      if (points.length < 2 || points.some(point => !point)) {
+        toast("轨迹手势至少需要 2 个有效的 x,y 坐标点", true);
+        renderFlowEditor();
+        return;
+      }
+      pushFlowUndoSnapshot();
+      (found.node.props ||= {}).points = points;
+      setDirty(true);
+      renderFlowEditor();
     }
   });
 
@@ -3078,6 +3190,20 @@
     const orderRow = event.target.closest("[data-task-row]");
     if (orderRow && dom.taskList.contains(orderRow)) {
       beginCardDrag(event, { kind: "task-order", name: orderRow.dataset.taskRow }, orderRow);
+      return;
+    }
+    const snippetCard = event.target.closest("[data-snippet-card]");
+    if (snippetCard) {
+      if (event.target.closest("[data-delete-snippet]")) return;
+      const handle = event.target.closest("[data-snippet-drag]");
+      if (!handle && event.pointerType !== "mouse") return;
+      const entry = snippets.find(item => item.id === snippetCard.dataset.snippetCard);
+      if (!entry?.nodeCount) return;
+      drag = { kind: "snippet", id: entry.id, label: entry.name, pointerId: event.pointerId,
+        startX: event.clientX, startY: event.clientY, active: false, target: null,
+        fromModal: Boolean(snippetCard.closest(".library-modal-grid")) };
+      (handle || snippetCard).setPointerCapture?.(event.pointerId);
+      if (handle) event.preventDefault();
       return;
     }
     const templateCard = event.target.closest("[data-template-card]");
@@ -3161,7 +3287,7 @@
         document.documentElement.setPointerCapture(event.pointerId);
         dom.modal.hidden = true;
       }
-      const label = ["node", "template"].includes(drag.kind) ? drag.label
+      const label = ["node", "template", "snippet"].includes(drag.kind) ? drag.label
         : ["task", "group-task", "task-order"].includes(drag.kind) ? drag.name
         : catalogFlat[drag.defIndex]?.[1] || "添加模块";
       createDragGhost(label, event);
@@ -3324,7 +3450,7 @@
     }
 
     drag.target = null;
-    if (!["library", "template"].includes(drag.kind) || !pointTarget) return;
+    if (!["library", "template", "snippet"].includes(drag.kind) || !pointTarget) return;
     const flowList = pointTarget.closest("[data-flow-list]");
     const container = pointTarget.closest(
       '.flow-node[data-type="sequence"], .flow-node[data-type="repeat"], .flow-node[data-type="condition"]'
@@ -3399,7 +3525,7 @@
       }
       return;
     }
-    if (!state.target && ["library", "template"].includes(state.kind)) {
+    if (!state.target && ["library", "template", "snippet"].includes(state.kind)) {
       const dropPoint = document.elementFromPoint(event.clientX, event.clientY);
       if (dropPoint?.closest(".flow-canvas") && !dropPoint.closest("[data-canvas-controls]")) {
         state.target = {
@@ -3415,6 +3541,8 @@
       if (moveNode(state.id, state.target)) renderFlowEditor();
     } else if (state.kind === "template") {
       insertTemplate(state.id, state.target);
+    } else if (state.kind === "snippet") {
+      insertSnippet(state.id, state.target);
     } else {
       addModule(state.defIndex, state.target);
     }

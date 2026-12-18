@@ -164,7 +164,7 @@ class RecordingService : Service() {
                 committed = true
                 previousStart = started
                 previousEnd = completed
-                // 每步只写轻量快照；task.js 与配置在暂停/完成时生成，避免每步重写三个文件
+                // 每步只写轻量快照；flow.json 与配置在暂停/完成时生成，避免每步重写多个文件
                 persistenceFailed = true
                 withContext(Dispatchers.IO) { current.snapshot() }
                 persistenceFailed = false
@@ -195,7 +195,7 @@ class RecordingService : Service() {
         if (!finishRequested) persistPending()
     }
 
-    /** 后台生成 task.js / config.json，不在主线程做文件读写 */
+    /** 后台生成 flow.json / config.json，不在主线程做文件读写 */
     private fun persistPending() {
         val current = task ?: return
         if (current.steps.isEmpty()) return

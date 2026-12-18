@@ -1241,12 +1241,12 @@ object FloatyManager {
                         background = panelTouchBackground(roundedBackground(COLOR_BG, 6 * d, d, AppPalette.OUTLINE_VARIANT))
                         isClickable = true
                         isFocusable = true
-                        contentDescription = "分组 ${group.name}，点击选择组内任务"
+                        contentDescription = "分组 ${group.name}，点击进入查看任务"
                         setOnClickListener {
                             activeGroup = group
                             visibleTasks = group.taskNames
+                            // 进入分组只清空旧选择，不自动勾选组内任务，由用户按需点选后执行。
                             selected.clear()
-                            if (runningTask == null) selected.addAll(group.taskNames)
                             renderTaskCells()
                         }
                     }

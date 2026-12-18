@@ -14,7 +14,7 @@ object FlowTemplateContent {
         var count = 0
         val ids = hashSetOf<String>()
         val types = setOf(
-            "click", "swipe", "wait", "log", "sequence", "repeat", "condition",
+            "click", "swipe", "wait", "log", "gesture", "sequence", "repeat", "condition",
             "image", "imageNearCenter", "text", "waitCondition", "waitImageAppear", "waitImageGone", "multiImage",
             "waitClick", "waitStable", "imageSwitch", "switchCase", "dialogClear", "repeatClick", "waitEvent",
             "anchor", "onError",

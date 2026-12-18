@@ -149,6 +149,7 @@ object FlowModuleCatalog {
             "switchCase" -> "命中分支 - " + imageLabel(props.optString("asset"))
             "anchor" -> "锚点 - " + props.optString("name").ifBlank { "未命名" }
             "onError" -> "异常兜底 - " + if (props.optString("mode", "stop") == "restart") "出错后重跑" else "出错后停止"
+            "gesture" -> "轨迹手势"
             "repeat" -> {
                 val key = when (props.optString("mode", "count")) {
                     "while" -> "repeat:while"
@@ -176,6 +177,8 @@ object FlowModuleCatalog {
             }
             "click" -> "X ${props.optInt("x", 0)} · Y ${props.optInt("y", 0)} · 按下 ${props.optInt("duration", 50)} ms"
             "swipe" -> "(${props.optInt("x", 0)}, ${props.optInt("y", 0)}) → (${props.optInt("endX", 0)}, ${props.optInt("endY", 0)})"
+            // 录制生成的多段滑动会保存完整轨迹点；原生暂只读展示，Web 可编辑。
+            "gesture" -> "${props.optJSONArray("points")?.length() ?: 0} 个轨迹点 · ${props.optInt("duration", 300)} ms"
             "wait" -> "${props.optInt("duration", 1000)} ms"
             "log" -> props.optString("text").ifBlank { "输出运行信息" }
             "condition" -> conditionSummary(props)
@@ -193,7 +196,8 @@ object FlowModuleCatalog {
                 "$count 张图片 · " + if (props.optString("matchMode", "any") == "all") "全部存在" else "任一命中"
             }
             "waitClick" -> imageLabel(props.optString("asset")) + " · 最长 ${props.optInt("timeout", 10000)} ms" +
-                if (props.optBoolean("stable", false)) " · 点击后等稳定" else ""
+                (if (props.optBoolean("stable", false)) " · 点击后等稳定" else "") +
+                (if (props.has("duration")) " · 按下 ${props.optInt("duration", 50)} ms" else "")
             "repeatClick" -> "连点 ${props.optInt("count", 3)} 次 · X ${props.optInt("x", 0)} / Y ${props.optInt("y", 0)}"
             "anchor" -> "跳转目标：${props.optString("name").ifBlank { "未命名" }}"
             "onError" -> if (props.optString("mode", "stop") == "restart")

@@ -676,6 +676,7 @@ private fun FlowEditorActivity.WaitClickParams(node: JSONObject) {
             NumberField(node, "offsetY", "点击偏移 Y", 0, min = -2000, max = 2000,
                 allowNegative = true, modifier = Modifier.weight(1f))
         }
+        NumberField(node, "duration", "按下时长 ms", 50, min = 1, max = 60000)
         BoolRow(node, "stable", "点击后等界面稳定", false)
         FieldPair {
             NumberField(node, "afterWait", "点击后等待 ms", 0, min = 0, modifier = Modifier.weight(1f))

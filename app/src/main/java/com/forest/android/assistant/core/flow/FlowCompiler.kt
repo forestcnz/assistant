@@ -322,7 +322,8 @@ function __flowWaitClick(path, timeoutMs, intervalMs, options) {
         try { point = images.findImage(shot, template, options); }
         finally { images.release(shot); }
         if (point) {
-            if (click(point.x + options.offsetX, point.y + options.offsetY)) {
+            // duration 省略时沿用 click 默认时长，兼容旧流程；录制流程用 duration 保留按下时长。
+            if (click(point.x + options.offsetX, point.y + options.offsetY, options.duration || 30)) {
                 if (options.stable) __flowWaitStable(null, 8, 0.02, 2, 3000, 200);
                 else if (options.afterWait > 0) sleep(options.afterWait);
                 return point;
@@ -497,10 +498,27 @@ function __flowMain() {
                     emitList(elseNodes ?: JSONArray(), out, childDepth + 1, loops, ids, templates, anchors)
                     out.append(pad).append("}\n")
                 }
-                "click", "swipe" -> {
-                    val command = if (type == "click")
-                        "click(${number(properties, "x")}, ${number(properties, "y")}, ${number(properties, "duration", 50)})"
-                    else "swipe(${number(properties, "x")}, ${number(properties, "y")}, ${number(properties, "endX")}, ${number(properties, "endY")}, ${number(properties, "duration", 300)})"
+                "click", "swipe", "gesture" -> {
+                    val command = when (type) {
+                        "click" -> "click(${number(properties, "x")}, ${number(properties, "y")}, ${number(properties, "duration", 50)})"
+                        "swipe" -> "swipe(${number(properties, "x")}, ${number(properties, "y")}, ${number(properties, "endX")}, ${number(properties, "endY")}, ${number(properties, "duration", 300)})"
+                        else -> {
+                            // 多段轨迹手势：保留录制或手工配置的每个轨迹点，时长与脚本 gesture API 一致。
+                            val points = properties.optJSONArray("points") ?: error("轨迹手势缺少轨迹点")
+                            require(points.length() in 2..256) { "轨迹手势需要 2～256 个轨迹点" }
+                            val coordinates = (0 until points.length()).joinToString(", ") { index ->
+                                val point = points.optJSONArray(index) ?: error("轨迹手势轨迹点格式不正确")
+                                require(point.length() >= 2) { "轨迹手势轨迹点格式不正确" }
+                                val x = point.optInt(0)
+                                val y = point.optInt(1)
+                                require(x >= 0 && y >= 0) { "轨迹手势坐标不能小于 0" }
+                                "[$x, $y]"
+                            }
+                            val duration = properties.optInt("duration", 300)
+                            require(duration in 1..60_000) { "轨迹手势时长需为 1～60000 ms" }
+                            "gesture($duration, $coordinates)"
+                        }
+                    }
                     val plan = failurePlan(properties, "failure", "skip", anchors)
                     val retries = retriesOf(properties)
                     if (retries > 0) {
@@ -647,10 +665,16 @@ function __flowMain() {
                     val stable = properties.optBoolean("stable", false)
                     val failure = properties.optString("failure", "skip")
                     require(failure == "stop" || failure == "skip") { "点击失败处理不合法" }
+                    // 只有显式配置按下时长时才写入 options，保持旧流程生成结果不变。
+                    val duration = if (properties.has("duration")) {
+                        val value = properties.optInt("duration", 50)
+                        require(value in 1..60_000) { "点击时长需为 1～60000 ms" }
+                        ", duration: $value"
+                    } else ""
                     val options = "{ threshold: ${threshold(properties)}${region(properties)}, " +
                         "offsetX: $offsetX, offsetY: $offsetY, afterWait: $afterWait, " +
                         "stable: $stable, clickRetry: $clickRetry, retryGap: $retryGap, " +
-                        "missLimit: $missLimit, failure: ${quoted(failure)} }"
+                        "missLimit: $missLimit, failure: ${quoted(failure)}$duration }"
                     val expression = "__flowWaitClick(${quoted(path)}, $timeout, $interval, $options)"
                     val plan = failurePlan(properties, "onMiss", "skip", anchors)
                     val retries = retriesOf(properties)

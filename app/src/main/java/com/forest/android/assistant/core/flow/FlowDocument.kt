@@ -64,6 +64,24 @@ class FlowDocument private constructor(private val root: JSONObject) {
         return Location(parentId, slot, at, node)
     }
 
+    /** 批量插入片段节点，并为每个节点及子树生成新 ID；返回插入后的位置列表。 */
+    fun insertAll(parentId: String?, slot: String, index: Int, nodes: JSONArray): List<Location> {
+        val target = mutableList(parentId, slot)
+        val at = index.coerceIn(0, target.length())
+        val inserted = mutableListOf<Location>()
+        for (position in 0 until nodes.length()) {
+            val copy = JSONObject(nodes.getJSONObject(position).toString())
+            regenerateIds(copy)
+            insertAt(target, at + position, copy)
+            inserted += Location(parentId, slot, at + position, copy)
+        }
+        if (parentId != null) {
+            val parent = find(parentId)?.node ?: error("父步骤不存在")
+            parent.put(slot, target)
+        }
+        return inserted
+    }
+
     fun remove(id: String): Location? {
         val location = find(id) ?: return null
         val list = list(location.parentId, location.slot)

@@ -228,6 +228,23 @@ class FlowCompilerTest {
     }
 
     @Test
+    fun compilesGestureAndWaitClickDuration() {
+        val points = JSONArray()
+            .put(JSONArray().put(10).put(10))
+            .put(JSONArray().put(200).put(200))
+            .put(JSONArray().put(10).put(10))
+        val script = FlowCompiler.compile(document(
+            node("path", "gesture", JSONObject().put("points", points).put("duration", 400).put("failure", "skip")),
+            node("wc", "waitClick", JSONObject().put("asset", "button.png")
+                .put("timeout", 1000).put("poll", 200).put("duration", 800))
+        ))
+
+        assertTrue(script.contains("gesture(400, [10, 10], [200, 200], [10, 10])"))
+        assertTrue(script.contains("failure: \"skip\", duration: 800"))
+        assertTrue(script.contains("options.duration || 30"))
+    }
+
+    @Test
     fun rejectsInvalidAnchorsAndDuplicateHandlers() {
         assertThrows(IllegalArgumentException::class.java) {
             FlowCompiler.compile(document(

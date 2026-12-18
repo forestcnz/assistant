@@ -1,6 +1,8 @@
 package com.forest.android.assistant.core.recording
 
 import android.content.Context
+import com.forest.android.assistant.core.flow.FlowCompiler
+import com.forest.android.assistant.core.flow.FlowSnippets
 import com.forest.android.assistant.core.task.TaskManager
 import org.json.JSONObject
 import java.io.File
@@ -34,10 +36,60 @@ object RecordingReview {
         check(File(directory(context, task), MARKER).delete()) { "无法完成保存，请重试" }
     }
 
+    /**
+     * 保存为流程任务：先由 FlowCompiler 从 flow.json 派生 task.js，
+     * 再按需改名并移除待确认标记。录制阶段本身不直接生成 task.js。
+     */
+    fun saveAsTask(context: Context, original: String, rawName: String): String = synchronized(TaskManager) {
+        val app = context.applicationContext
+        val target = checkedName(rawName)
+        directory(app, original)
+        TaskManager.requireTasksIdle()
+        if (target != original) {
+            require(!TaskManager.taskDir(app, target).exists()) { "同名任务已存在" }
+        }
+        FlowCompiler.prepare(app, original)
+        if (target != original) {
+            TaskManager.renameTask(app, original, target).getOrThrow()
+        }
+        finish(app, target)
+        target
+    }
+
+    /** 保存为代码片段：复制流程和素材到片段库后，再删除待确认录制目录。 */
+    fun saveAsSnippet(context: Context, original: String, rawName: String, description: String = ""): FlowSnippets.Info =
+        synchronized(TaskManager) {
+            val app = context.applicationContext
+            val target = checkedName(rawName)
+            directory(app, original)
+            TaskManager.requireTasksIdle()
+            val info = FlowSnippets.createFromTask(app, target, original, description)
+            try {
+                discard(app, original)
+            } catch (error: Exception) {
+                // 删除待确认目录失败时回滚新片段，避免重试时提示名称重复。
+                runCatching { FlowSnippets.delete(app, info.id, info.revision) }
+                throw error
+            }
+            info
+        }
+
     fun pending(context: Context, task: String): Boolean = File(TaskManager.taskDir(context, task), MARKER).isFile
 
-    fun discard(context: Context, task: String) {
-        directory(context, task)
-        TaskManager.deleteTask(context, task).getOrThrow()
+    fun discard(context: Context, task: String) = synchronized(TaskManager) {
+        val app = context.applicationContext
+        val pendingDir = directory(app, task)
+        // 待确认录制目录尚未生成 task.js，不能走普通任务删除入口。
+        TaskManager.requireTasksIdle()
+        val removed = File(TaskManager.tasksRoot(app), ".deleted-${java.util.UUID.randomUUID()}")
+        check(pendingDir.renameTo(removed)) { "无法删除待确认录制" }
+        if (!removed.deleteRecursively()) android.util.Log.w("ScriptJs", "录制已删除，部分暂存文件未清理")
+    }
+
+    private fun checkedName(rawName: String): String {
+        val name = rawName.trim()
+        require(name.isNotEmpty() && name.length <= 50 && !name.startsWith('.') &&
+            name.none { it == '/' || it == '\\' || it.isISOControl() }) { "请输入合法名称，最多 50 个字符" }
+        return name
     }
 }

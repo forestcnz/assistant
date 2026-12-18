@@ -61,6 +61,28 @@ class FlowDocumentTest {
     }
 
     @Test
+    fun insertsSnippetBatchWithFreshIdsAndKeepsSourceUntouched() {
+        val document = FlowDocument.parse(document(
+            JSONObject().put("id", "existing").put("type", "wait").put("props", JSONObject().put("duration", 10))
+        ))
+        val source = JSONArray()
+            .put(node("same", "click", JSONObject().put("x", 1).put("y", 2)))
+            .put(JSONObject().put("id", "seq").put("type", "sequence").put("props", JSONObject())
+                .put("children", JSONArray().put(node("same", "wait"))))
+        val inserted = document.insertAll(null, "children", 0, source)
+
+        assertEquals(2, inserted.size)
+        assertEquals(3, document.nodes.length())
+        assertNotEquals("same", inserted[0].node.getString("id"))
+        assertNotEquals("seq", inserted[1].node.getString("id"))
+        val copiedChild = inserted[1].node.getJSONArray("children").getJSONObject(0)
+        assertNotEquals("same", copiedChild.getString("id"))
+        // 片段源 JSON 不被就地改写，便于同一片段重复插入。
+        assertEquals("same", source.getJSONObject(0).getString("id"))
+        document.validate()
+    }
+
+    @Test
     fun supportsMovingIntoContainersButRejectsOwnDescendant() {
         val document = FlowDocument.parse(JSONObject()
             .put("schemaVersion", 1)

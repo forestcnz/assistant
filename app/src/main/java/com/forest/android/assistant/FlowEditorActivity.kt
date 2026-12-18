@@ -47,6 +47,7 @@ import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.flow.FlowCompiler
 import com.forest.android.assistant.core.flow.FlowDocument
 import com.forest.android.assistant.core.flow.FlowModuleCatalog
+import com.forest.android.assistant.core.flow.FlowSnippets
 import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.ui.ActionSheet
 import com.forest.android.assistant.ui.AppBackButton
@@ -108,6 +109,10 @@ internal class FlowEditorDraft : ViewModel() {
     var deleteId by mutableStateOf<String?>(null)
     var showLeaveDialog by mutableStateOf(false)
     var libraryCategory by mutableStateOf(FlowModuleCatalog.Category.COMMON)
+    /** 原生模块库里的代码片段列表与加载状态。 */
+    var snippets by mutableStateOf(emptyList<FlowSnippets.Info>())
+    var snippetsLoading by mutableStateOf(false)
+    var snippetsError by mutableStateOf<String?>(null)
     var importing by mutableStateOf(false)
     /** 当前会话折叠的容器 ID；只影响大纲显示，不写入 flow.json。 */
     var collapsedIds by mutableStateOf<Set<String>>(emptySet())
@@ -169,6 +174,50 @@ class FlowEditorActivity : ComponentActivity() {
     internal suspend fun refreshAssets() {
         val list = withContext(Dispatchers.IO) { TaskManager.imageInfos(this@FlowEditorActivity, taskName) }
         draft.assets = list
+    }
+
+    /** 读取代码片段库；原生流程编辑器模块库切到片段页时调用。 */
+    internal suspend fun loadSnippets() {
+        draft.snippetsLoading = true
+        draft.snippetsError = null
+        val result = withContext(Dispatchers.IO) { runCatching { FlowSnippets.list(this@FlowEditorActivity) } }
+        result.onSuccess { draft.snippets = it }
+            .onFailure { draft.snippetsError = it.message ?: "读取代码片段失败" }
+        draft.snippetsLoading = false
+    }
+
+    /** 把片段插入指定位置；素材先复制到当前任务，再为节点生成新 ID。 */
+    private fun insertSnippet(target: FlowInsertTarget, info: FlowSnippets.Info) {
+        if (ScriptRunner.state.value.running) {
+            toast("请先停止运行")
+            return
+        }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { FlowSnippets.insert(this@FlowEditorActivity, info.id, taskName, null) }
+            }
+            result.onSuccess { document ->
+                val nodes = document.optJSONArray("nodes") ?: JSONArray()
+                if (nodes.length() == 0) {
+                    toast("代码片段中没有可插入的步骤")
+                    return@onSuccess
+                }
+                var firstId: String? = null
+                val added = mutate { current ->
+                    val inserted = current.insertAll(target.parentId, target.slot, target.index, nodes)
+                    firstId = inserted.firstOrNull()?.node?.optString("id")
+                }
+                if (added) {
+                    draft.insertTarget = null
+                    expandPath(target.parentId)
+                    refreshAssets()
+                    firstId?.let {
+                        draft.outlineFocusId = it
+                        draft.editingId = it
+                    }
+                }
+            }.onFailure { toast(it.message ?: "插入代码片段失败", long = true) }
+        }
     }
 
     /** 所有结构修改都经过这里；运行期间只允许查看。 */
@@ -604,6 +653,11 @@ class FlowEditorActivity : ComponentActivity() {
     private fun ModuleLibrarySheet(target: FlowInsertTarget, running: Boolean) {
         val document = draft.document ?: return
         val definitions = FlowModuleCatalog.all.filter { it.category == draft.libraryCategory }
+        var showSnippets by remember { mutableStateOf(false) }
+        // 首次切到片段页时加载手机端保存的录制片段，避免打开模块库就做磁盘读取。
+        LaunchedEffect(showSnippets) {
+            if (showSnippets) loadSnippets()
+        }
         ModalBottomSheet(
             onDismissRequest = { draft.insertTarget = null },
             containerColor = MaterialTheme.colorScheme.background,
@@ -619,29 +673,80 @@ class FlowEditorActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FlowModuleCatalog.Category.entries.forEach { category ->
                         FilterChip(
-                            selected = draft.libraryCategory == category,
-                            onClick = { draft.libraryCategory = category },
+                            selected = !showSnippets && draft.libraryCategory == category,
+                            onClick = {
+                                showSnippets = false
+                                draft.libraryCategory = category
+                            },
                             colors = flowFilterChipColors(),
                             label = { Text(category.label, fontSize = 10.sp) }
                         )
                     }
+                    FilterChip(
+                        selected = showSnippets,
+                        onClick = { showSnippets = true },
+                        colors = flowFilterChipColors(),
+                        label = { Text("代码片段", fontSize = 10.sp) }
+                    )
                 }
                 Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())
                     .padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    definitions.chunked(2).forEach { pair ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            pair.forEach { definition ->
-                                val allowed = document.canInsert(definition.type, target.parentId, target.slot)
-                                ModuleCard(definition, allowed, running, Modifier.weight(1f)) {
-                                    addModule(target, definition)
+                    if (showSnippets) {
+                        when {
+                            draft.snippetsLoading -> Row(
+                                Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp,
+                                    color = Color(AppPalette.PRIMARY))
+                                Text("正在读取代码片段…", fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 8.dp))
+                            }
+                            draft.snippetsError != null -> Column(
+                                Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(draft.snippetsError.orEmpty(), fontSize = 10.sp, lineHeight = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton(onClick = {
+                                    this@FlowEditorActivity.lifecycleScope.launch { loadSnippets() }
+                                }) { Text("重试", fontSize = 11.sp) }
+                            }
+                            draft.snippets.isEmpty() -> Text(
+                                "暂无代码片段。录制完成后保存为代码片段，即可在这里插入到当前流程。",
+                                fontSize = 10.sp, lineHeight = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 10.dp)
+                            )
+                            else -> draft.snippets.chunked(2).forEach { pair ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    pair.forEach { info ->
+                                        SnippetCard(info, running, Modifier.weight(1f)) {
+                                            insertSnippet(target, info)
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                                 }
                             }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    } else {
+                        definitions.chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                pair.forEach { definition ->
+                                    val allowed = document.canInsert(definition.type, target.parentId, target.slot)
+                                    ModuleCard(definition, allowed, running, Modifier.weight(1f)) {
+                                        addModule(target, definition)
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
                 Text(
-                    "锚点、异常兜底只能放在主流程顶层；退出循环和进入下一轮只能放在循环内。不满足条件的模块会置灰。",
+                    "锚点、异常兜底只能放在主流程顶层；退出循环和进入下一轮只能放在循环内。不满足条件的模块会置灰；代码片段会整段插入当前位置。",
                     fontSize = 8.5.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp)
                 )
@@ -672,6 +777,36 @@ class FlowEditorActivity : ComponentActivity() {
                     Text(definition.description, fontSize = 7.8.sp, lineHeight = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SnippetCard(
+        info: FlowSnippets.Info,
+        running: Boolean,
+        modifier: Modifier = Modifier,
+        onClick: () -> Unit
+    ) {
+        Surface(
+            modifier = modifier.alpha(if (info.nodeCount > 0) 1f else .45f)
+                .clickable(enabled = info.nodeCount > 0 && !running, onClick = onClick),
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(12.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.Top) {
+                FlowIconTile("gesture", small = true)
+                Column(Modifier.padding(start = 8.dp, top = 1.dp)) {
+                    Text(info.name, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        info.description.ifBlank { "${info.nodeCount} 个步骤" },
+                        fontSize = 7.8.sp, lineHeight = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
+                    )
                 }
             }
         }

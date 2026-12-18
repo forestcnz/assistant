@@ -6,6 +6,7 @@ import android.util.AtomicFile
 import android.util.Base64
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.flow.FlowCompiler
+import com.forest.android.assistant.core.flow.FlowSnippets
 import com.forest.android.assistant.core.flow.FlowTemplates
 import com.forest.android.assistant.core.flow.FlowTemplateContent
 import com.forest.android.assistant.core.image.AssetCropper
@@ -130,6 +131,7 @@ private class EditorHttpServer(
             segments == listOf("api", "tasks", "order") -> taskOrder(session)
             segments[1] == "task-groups" && segments.size <= 3 -> groupRoute(session, segments.getOrNull(2))
             segments[1] == "flow-templates" -> templateRoute(session, segments.getOrNull(2), segments.drop(3))
+            segments[1] == "flow-snippets" -> snippetRoute(session, segments.getOrNull(2), segments.drop(3))
             segments.size >= 3 && segments[1] == "tasks" -> taskRoute(
                 session,
                 segments[2],
@@ -176,7 +178,8 @@ private class EditorHttpServer(
             json(Response.Status.OK, JSONObject().put("tasks", items)
                 .put("orderRevision", TaskOrder.read(context).revision)
                 .put("groups", JSONArray(TaskGroups.list(context).map(TaskGroups::toJson)))
-                .put("templates", JSONArray(FlowTemplates.list(context).map(FlowTemplates::toJson))))
+                .put("templates", JSONArray(FlowTemplates.list(context).map(FlowTemplates::toJson)))
+                .put("snippets", JSONArray(FlowSnippets.list(context).map(FlowSnippets::toJson))))
         }
         Method.POST -> {
             requireIdle()
@@ -328,6 +331,58 @@ private class EditorHttpServer(
 
     private fun templateRevision(session: IHTTPSession): Long =
         session.headers["if-match"]?.toLongOrNull() ?: throw IllegalArgumentException("缺少模板版本，请重新打开模板")
+
+    @Synchronized
+    private fun snippetRoute(session: IHTTPSession, id: String?, rest: List<String>): Response = try {
+        when {
+            id == null && session.method == Method.GET -> json(Response.Status.OK,
+                JSONObject().put("snippets", JSONArray(FlowSnippets.list(context).map(FlowSnippets::toJson))))
+            id == null && session.method == Method.POST -> {
+                val request = jsonBody(session)
+                val info = FlowSnippets.create(context, request.getString("name"), request.optString("description"),
+                    request.optString("source", FlowCompiler.initialDocument()),
+                    request.optString("sourceTask").takeIf(String::isNotBlank),
+                    request.optString("sourceTemplate").takeIf(String::isNotBlank))
+                json(Response.Status.CREATED, JSONObject().put("snippet", FlowSnippets.toJson(info)))
+            }
+            id != null -> {
+                FlowSnippets.get(context, id)
+                when {
+                    rest.isEmpty() && session.method == Method.PUT -> {
+                        val request = jsonBody(session)
+                        val updated = FlowSnippets.update(context, id, snippetRevision(session),
+                            request.getString("name"), request.optString("description"))
+                        json(Response.Status.OK, JSONObject().put("snippet", FlowSnippets.toJson(updated)))
+                    }
+                    rest.isEmpty() && session.method == Method.DELETE -> {
+                        FlowSnippets.delete(context, id, snippetRevision(session))
+                        json(Response.Status.OK, JSONObject().put("ok", true))
+                    }
+                    rest == listOf("insert") && session.method == Method.POST -> {
+                        val request = jsonBody(session)
+                        val targetTemplate = request.optString("targetTemplate").takeIf(String::isNotBlank)
+                        if (targetTemplate != null) FlowTemplates.checked(context, targetTemplate, templateRevision(session))
+                        val document = FlowSnippets.insert(context, id,
+                            request.optString("targetTask").takeIf(String::isNotBlank), targetTemplate)
+                        json(Response.Status.OK, JSONObject().put("document", document))
+                    }
+                    else -> methodNotAllowed()
+                }
+            }
+            else -> methodNotAllowed()
+        }
+    } catch (error: ConcurrentModificationException) {
+        json(Response.Status.CONFLICT, JSONObject().put("error", error.message))
+    } catch (error: NoSuchElementException) {
+        json(Response.Status.NOT_FOUND, JSONObject().put("error", error.message))
+    } catch (error: IllegalArgumentException) {
+        json(Response.Status.BAD_REQUEST, JSONObject().put("error", error.message))
+    } catch (error: org.json.JSONException) {
+        json(Response.Status.BAD_REQUEST, JSONObject().put("error", "代码片段数据不合法"))
+    }
+
+    private fun snippetRevision(session: IHTTPSession): Long =
+        session.headers["if-match"]?.toLongOrNull() ?: throw IllegalArgumentException("缺少代码片段版本，请刷新后重试")
 
     @Synchronized
     private fun taskRoute(

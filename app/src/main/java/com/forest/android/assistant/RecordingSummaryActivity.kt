@@ -6,14 +6,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.forest.android.assistant.core.recording.RecordingReview
-import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -40,19 +45,30 @@ class RecordingSummaryActivity : ComponentActivity() {
                     }
                 }
                 val summary = model.summary
-                DetailPage("完成录制", "保存为可重复执行的任务", onBack = { if (!model.busy) discard = true }, footer = {
-                    PrimaryAction(if (model.busy) "正在处理…" else "保存为任务", summary != null && !model.busy && model.nameError == null,
-                        R.drawable.ic_check) { model.save() }
+                DetailPage("完成录制", "保存为任务或代码片段", onBack = { if (!model.busy) discard = true }, footer = {
+                    // 任务与代码片段共用名称输入框，分别保存到任务列表和流程片段库。
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.weight(1f)) {
+                            SecondaryAction("保存为代码片段", summary != null && !model.busy && model.nameError == null) {
+                                model.saveSnippet()
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            PrimaryAction(if (model.busy) "正在处理…" else "保存为任务",
+                                summary != null && !model.busy && model.nameError == null,
+                                R.drawable.ic_check) { model.save() }
+                        }
+                    }
                 }) {
-                    EmptyState("这段操作，已经记下了", "保存为任务，之后就可以自动重复执行。", R.drawable.ic_record)
+                    EmptyState("这段操作，已经记下了", "保存为任务可重复执行；保存为代码片段可在流程编辑中插入。", R.drawable.ic_record)
                     if (summary != null) {
                         MetricStrip(listOf("${summary.steps} 步" to "已记录操作", "%.1f s".format(summary.durationMs / 1000.0) to "录制时长", summary.mode to "录制方式"))
-                        DesignField("任务名称", model.name, { model.name = it }, "最多 50 个字符。", error = model.nameError)
+                        DesignField("任务 / 片段名称", model.name, { model.name = it }, "最多 50 个字符，可保存为任务或代码片段。", error = model.nameError)
                         TextButton(enabled = !model.busy, onClick = { discard = true }) { Text("放弃这次录制") }
                     }
                     model.error?.let { InfoNotice(it, error = true) }
                 }
-                if (discard) ConfirmActionSheet("放弃这次录制？", "将删除本次录制的步骤、脚本和素材。", "放弃录制",
+                if (discard) ConfirmActionSheet("放弃这次录制？", "将删除本次录制的流程和素材。", "放弃录制",
                     onDismiss = { discard = false }, danger = true, busy = model.busy,
                     onConfirm = { discard = false; model.discard() })
             }
@@ -70,9 +86,8 @@ class RecordingSummaryModel(application: Application) : AndroidViewModel(applica
     var savedName: String? = null
     private var original = ""
     val nameError: String? get() = when {
-        name.isBlank() -> "请输入任务名称"
+        name.isBlank() -> "请输入名称"
         name.trim().length > 50 || name.trim().startsWith('.') || name.any { it == '/' || it == '\\' || it.isISOControl() } -> "请输入合法名称，最多 50 个字符"
-        name.trim() != original && TaskManager.taskDir(getApplication(), name.trim()).exists() -> "同名任务已存在"
         else -> null
     }
 
@@ -87,11 +102,16 @@ class RecordingSummaryModel(application: Application) : AndroidViewModel(applica
 
     fun save() = mutate {
         check(nameError == null) { nameError.orEmpty() }
-        val target = name.trim()
-        if (target != original) TaskManager.renameTask(getApplication(), original, target).getOrThrow()
+        val target = RecordingReview.saveAsTask(getApplication(), original, name)
         original = target
-        RecordingReview.finish(getApplication(), target)
         savedName = target
+    }
+
+    fun saveSnippet() = mutate {
+        check(nameError == null) { nameError.orEmpty() }
+        val description = summary?.let { "${it.mode}录制 · ${it.steps} 步" }.orEmpty()
+        RecordingReview.saveAsSnippet(getApplication(), original, name, description)
+        savedName = null
     }
 
     fun discard() = mutate { RecordingReview.discard(getApplication(), original) }
