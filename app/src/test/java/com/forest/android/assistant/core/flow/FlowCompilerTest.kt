@@ -57,6 +57,23 @@ class FlowCompilerTest {
     }
 
     @Test
+    fun compilesImageMatchClickOffsets() {
+        val images = JSONArray().put(JSONObject().put("asset", "a.png").put("threshold", 0.9))
+        val script = FlowCompiler.compile(document(
+            node("img", "image", JSONObject().put("asset", "a.png").put("threshold", 0.9)
+                .put("onMatch", "click").put("offsetX", 12).put("offsetY", -8)),
+            node("center", "imageNearCenter", JSONObject().put("asset", "b.png")
+                .put("onMatch", "click").put("offsetX", -5).put("offsetY", 6)),
+            node("multi", "multiImage", JSONObject().put("images", images)
+                .put("onMatch", "click").put("offsetX", 3).put("offsetY", 4))
+        ))
+
+        assertTrue(script.contains("click(__flow_img.x + (12), __flow_img.y + (-8))"))
+        assertTrue(script.contains("click(__flow_center.x + (-5), __flow_center.y + (6))"))
+        assertTrue(script.contains("click(__flow_multi.x + (3), __flow_multi.y + (4))"))
+    }
+
+    @Test
     fun compilesAnyAndAllMultiImageMatching() {        val images = JSONArray()
             .put(JSONObject().put("asset", "a.png").put("threshold", 0.8))
             .put(JSONObject().put("asset", "images/b.png").put("threshold", 0.95))

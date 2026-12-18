@@ -21,7 +21,7 @@ data class TaskGroup(
         return copy(taskNames = members, revision = revision + 1)
     }
 
-    /** 分组执行始终遵循组内顺序，勾选先后不影响执行顺序。 */
+    /** 按组内顺序筛选选中任务；仅用于分组展示辅助，悬浮窗执行队列按点选先后为准。 */
     fun selectedTasks(selected: Collection<String>): List<String> {
         val names = selected.toSet()
         return taskNames.filter { it in names }

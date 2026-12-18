@@ -89,6 +89,7 @@ object FlowModuleCatalog {
                     .put("poll", 300)
                 if (definition.type == "image" || definition.type == "imageNearCenter") {
                     props.put("onMatch", "recognize").put("onMiss", "continue").put("region", "")
+                        .put("offsetX", 0).put("offsetY", 0)
                 } else {
                     props.put("region", "").put("onTimeout", "skip")
                 }
@@ -105,6 +106,7 @@ object FlowModuleCatalog {
                 props.put("images", JSONArray().put(JSONObject().put("asset", "").put("threshold", 0.9)))
                     .put("matchMode", "any").put("timeout", 5000).put("poll", 300)
                     .put("region", "").put("onMatch", "recognize").put("onMiss", "continue")
+                    .put("offsetX", 0).put("offsetY", 0)
             }
             "waitClick" -> {
                 props.put("asset", "").put("threshold", 0.9).put("region", "")
@@ -184,16 +186,17 @@ object FlowModuleCatalog {
             "condition" -> conditionSummary(props)
             "waitCondition" -> conditionSummary(props) + " · 超时 ${props.optInt("timeout", 10000)} ms"
             "image" -> imageLabel(props.optString("asset")) + " · " +
-                if (props.optString("onMatch", "recognize") == "click") "命中后点击" else "仅识别"
+                if (props.optString("onMatch", "recognize") == "click") "命中后点击" + clickOffsetSummary(props) else "仅识别"
             "imageNearCenter" -> imageLabel(props.optString("asset")) + " · 取离屏幕中心最近 · " +
-                if (props.optString("onMatch", "recognize") == "click") "命中后点击" else "仅识别"
+                if (props.optString("onMatch", "recognize") == "click") "命中后点击" + clickOffsetSummary(props) else "仅识别"
             "text" -> "查找「${props.optString("text").ifBlank { "未填写" }}」 · " +
                 if (props.optString("onMatch", "recognize") == "click") "命中后点击" else "仅识别"
             "waitImageAppear" -> imageLabel(props.optString("asset")) + " · 出现后继续"
             "waitImageGone" -> imageLabel(props.optString("asset")) + " · 消失后继续"
             "multiImage" -> {
                 val count = props.optJSONArray("images")?.length() ?: 0
-                "$count 张图片 · " + if (props.optString("matchMode", "any") == "all") "全部存在" else "任一命中"
+                "$count 张图片 · " + (if (props.optString("matchMode", "any") == "all") "全部存在" else "任一命中") +
+                    (if (props.optString("onMatch", "recognize") == "click") " · 命中后点击" + clickOffsetSummary(props) else "")
             }
             "waitClick" -> imageLabel(props.optString("asset")) + " · 最长 ${props.optInt("timeout", 10000)} ms" +
                 (if (props.optBoolean("stable", false)) " · 点击后等稳定" else "") +
@@ -240,6 +243,12 @@ object FlowModuleCatalog {
             "any" -> "$first 或第二项条件"
             else -> first
         }
+    }
+
+    private fun clickOffsetSummary(props: JSONObject): String {
+        val x = props.optInt("offsetX", 0)
+        val y = props.optInt("offsetY", 0)
+        return if (x != 0 || y != 0) " · 偏移 $x,$y" else ""
     }
 
     private fun imageLabel(raw: String): String {

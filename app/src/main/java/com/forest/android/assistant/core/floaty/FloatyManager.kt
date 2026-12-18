@@ -1169,7 +1169,8 @@ object FloatyManager {
             isFocusable = true
             setOnClickListener {
                 if (selected.isEmpty() || runningTask != null) return@setOnClickListener
-                val queue = activeGroup?.selectedTasks(selected) ?: selected.toList()
+                // 分组内的排列只用于展示，实际执行顺序始终按用户点选先后排列。
+                val queue = selected.toList()
                 Log.i(TAG, "悬浮球面板执行所选任务: ${queue.joinToString(" → ")}")
                 // 启动任务前同步移除面板，避免第一步手势落在尚未退出的悬浮窗上。
                 startingFromPanel = true
@@ -1203,7 +1204,6 @@ object FloatyManager {
             runSelectedButton.text = when {
                 visibleTasks.isEmpty() -> "暂无可执行的任务"
                 selected.isEmpty() -> "请先选择任务"
-                activeGroup != null -> "按组内顺序执行（${selected.size}）"
                 else -> "执行所选（${selected.size}）"
             }
             selectionCount.text = "已选 ${selected.size} 个任务"
@@ -1305,12 +1305,8 @@ object FloatyManager {
                             name = name,
                             onToggle = {
                                 if (runningTask == null) {
+                                    // 选中列表保持点选先后；分组内的任务排列仅用于展示，不重排执行队列。
                                     if (!selected.remove(name)) selected.add(name)
-                                    activeGroup?.let { group ->
-                                        val ordered = group.selectedTasks(selected)
-                                        selected.clear()
-                                        selected.addAll(ordered)
-                                    }
                                     refreshSelection()
                                 }
                             }

@@ -544,8 +544,13 @@ function __flowMain() {
                     val missPlan = failurePlan(properties, "onMiss", "continue", anchors)
                     val clickPlan = failurePlan(properties, "failure", "skip", anchors)
                     val pointLike = type == "image" || type == "imageNearCenter"
-                    val x = if (pointLike) "$variable.x" else "$variable.centerX()"
-                    val y = if (pointLike) "$variable.y" else "$variable.centerY()"
+                    // 找图命中后的落点可以相对模板中心偏移 X/Y 像素，偏移为 0 时保持原脚本输出不变。
+                    val offsetX = if (pointLike) offset(properties, "offsetX") else 0
+                    val offsetY = if (pointLike) offset(properties, "offsetY") else 0
+                    val baseX = if (pointLike) "$variable.x" else "$variable.centerX()"
+                    val baseY = if (pointLike) "$variable.y" else "$variable.centerY()"
+                    val x = if (clickEnabled && offsetX != 0) "$baseX + ($offsetX)" else baseX
+                    val y = if (clickEnabled && offsetY != 0) "$baseY + ($offsetY)" else baseY
                     val retries = retriesOf(properties)
                     if (retries > 0) {
                         if (clickEnabled) out.append(pad).append("var ${variable}_found = false;\n")
@@ -624,6 +629,11 @@ function __flowMain() {
                     val clickEnabled = properties.optString("onMatch", "recognize") == "click"
                     val missPlan = failurePlan(properties, "onMiss", "continue", anchors)
                     val clickPlan = failurePlan(properties, "failure", "skip", anchors)
+                    // 多图匹配命中后点击同样支持相对命中点的偏移。
+                    val offsetX = offset(properties, "offsetX")
+                    val offsetY = offset(properties, "offsetY")
+                    val clickX = if (clickEnabled && offsetX != 0) "$variable.x + ($offsetX)" else "$variable.x"
+                    val clickY = if (clickEnabled && offsetY != 0) "$variable.y + ($offsetY)" else "$variable.y"
                     val retries = retriesOf(properties)
                     if (retries > 0) {
                         if (clickEnabled) out.append(pad).append("var ${variable}_found = false;\n")
@@ -633,7 +643,7 @@ function __flowMain() {
                             out.append(bodyPad).append("${variable}_ok = ${variable}_found;\n")
                             if (clickEnabled) {
                                 out.append(bodyPad).append(
-                                    "if (${variable}_ok && !click($variable.x, $variable.y)) ${variable}_ok = false;\n"
+                                    "if (${variable}_ok && !click($clickX, $clickY)) ${variable}_ok = false;\n"
                                 )
                             }
                         }
@@ -645,7 +655,7 @@ function __flowMain() {
                         out.append(pad).append("var $variable = $expression;\n")
                         emitFailure(out, pad, variable, missPlan, "多图匹配未命中")
                         if (clickEnabled) {
-                            out.append(pad).append("if ($variable && !click($variable.x, $variable.y)) {\n")
+                            out.append(pad).append("if ($variable && !click($clickX, $clickY)) {\n")
                             emitPlanBody(out, pad + "    ", clickPlan, "点击失败")
                             out.append(pad).append("}\n")
                         }

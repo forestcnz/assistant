@@ -699,7 +699,8 @@
     if (type === "image" || type === "imageNearCenter") {
       Object.assign(node.props, {
         asset: "", threshold: 0.9, timeout: 5000, poll: 300,
-        onMatch: "recognize", onMiss: "continue", region: ""
+        onMatch: "recognize", onMiss: "continue", region: "",
+        offsetX: 0, offsetY: 0
       });
     }
     if (type === "text") {
@@ -724,7 +725,8 @@
       Object.assign(node.props, {
         images: [{ asset: "", threshold: 0.9 }], matchMode: "any",
         timeout: 5000, poll: 300, region: "",
-        onMatch: "recognize", onMiss: "continue", failure: "skip"
+        onMatch: "recognize", onMiss: "continue", failure: "skip",
+        offsetX: 0, offsetY: 0
       });
     }
     if (type === "waitClick") {
@@ -808,6 +810,13 @@
     return `${moduleName} - ${node.title || moduleName}`;
   }
 
+  /** 命中后点击偏移的摘要文本；X、Y 都为 0 时省略。 */
+  function clickOffsetText(props) {
+    const x = Number(props?.offsetX) || 0;
+    const y = Number(props?.offsetY) || 0;
+    return x || y ? `（偏移 ${x}, ${y}）` : "";
+  }
+
   function nodeSummary(node) {
     const p = nodeProperties(node);
     switch (node.type) {
@@ -818,13 +827,13 @@
       case "gesture": return `${(p.points || []).length} 个轨迹点 · ${p.duration || 300} ms`;
       case "wait": return `等待 ${p.duration || 1000} ms`;
       case "condition": return `${p.conditionKind === "text" ? "文字存在" : "图片存在"} · ${p.conditionValue || "未设置"}`;
-      case "image": return `${p.asset || "未选择素材"} · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
-      case "imageNearCenter": return `${p.asset || "未选择素材"} · 取离屏幕中心最近 · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
+      case "image": return `${p.asset || "未选择素材"} · ${p.onMatch === "click" ? `命中后点击${clickOffsetText(p)}` : "仅识别"}`;
+      case "imageNearCenter": return `${p.asset || "未选择素材"} · 取离屏幕中心最近 · ${p.onMatch === "click" ? `命中后点击${clickOffsetText(p)}` : "仅识别"}`;
       case "text": return `查找「${p.text || "未填写"}」 · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
       case "waitCondition": return `${p.conditionKind === "text" ? "文字条件" : "图片条件"} · 超时 ${p.timeout || 10000} ms`;
       case "waitImageAppear": return `${p.asset || "未选择素材"} · 出现后继续`;
       case "waitImageGone": return `${p.asset || "未选择素材"} · 消失后继续`;
-      case "multiImage": return `${(p.images || []).length} 张图片 · ${p.matchMode === "all" ? "全部存在" : "任一命中"}`;
+      case "multiImage": return `${(p.images || []).length} 张图片 · ${p.matchMode === "all" ? "全部存在" : "任一命中"}${p.onMatch === "click" ? ` · 命中后点击${clickOffsetText(p)}` : ""}`;
       case "waitClick": return `${p.asset || "未选择素材"} · ${Number(p.timeout) > 0 ? `最长 ${p.timeout || 10000} ms` : "一直等待"}${p.stable ? " · 点击后等稳定" : ""}${p.duration ? ` · 按下 ${p.duration} ms` : ""}`;
       case "waitStable": return `画面稳定 · 最长 ${p.timeout ?? 10000} ms`;
       case "imageSwitch": return `${(node.children || []).filter(c => c.type === "switchCase").length} 个命中分支 · 超时 ${p.timeout ?? 5000} ms`;
@@ -1356,6 +1365,10 @@
       fields += retryFields(p);
       fields += choiceField("未命中时", "onMiss", [["continue", "继续执行"], ["stop", "停止报错"], ...failureActions()], p.onMiss || "continue");
       if ((p.onMatch || "recognize") === "click") {
+        fields += fieldPair(
+          numberField("点击偏移 X", "offsetX", p.offsetX || 0, null, -2000),
+          numberField("点击偏移 Y", "offsetY", p.offsetY || 0, null, -2000)
+        );
         fields += choiceField("点击失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "skip");
       }
     }
@@ -1499,6 +1512,12 @@
       fields += choiceField("命中后", "onMatch", [["recognize", "仅识别"], ["click", "点击命中位置"]], p.onMatch || "recognize");
       fields += choiceField("未命中时", "onMiss", [["continue", "继续执行"], ["stop", "停止报错"], ...failureActions()], p.onMiss || "continue");
       if ((p.onMatch || "recognize") === "click") {
+        if (node.type === "image" || node.type === "imageNearCenter") {
+          fields += fieldPair(
+            numberField("点击偏移 X", "offsetX", p.offsetX || 0, null, -2000),
+            numberField("点击偏移 Y", "offsetY", p.offsetY || 0, null, -2000)
+          );
+        }
         fields += choiceField("点击失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "skip");
       }
     }

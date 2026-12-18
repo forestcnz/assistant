@@ -604,6 +604,14 @@ private fun FlowEditorActivity.ImageParams(node: JSONObject, nearCenter: Boolean
     }
     ParamSection("命中后") {
         ChoiceRow(node, "onMatch", null, listOf("recognize" to "仅识别", "click" to "点击命中位置"), "recognize")
+        if (props.optString("onMatch", "recognize") == "click") {
+            FieldPair {
+                NumberField(node, "offsetX", "点击偏移 X", 0, min = -2000, max = 2000,
+                    allowNegative = true, modifier = Modifier.weight(1f))
+                NumberField(node, "offsetY", "点击偏移 Y", 0, min = -2000, max = 2000,
+                    allowNegative = true, modifier = Modifier.weight(1f))
+            }
+        }
     }
     ParamSection {
         FailureField(node, "onMiss", "continue", includeContinue = true)
@@ -720,6 +728,14 @@ private fun FlowEditorActivity.MultiImageParams(node: JSONObject) {
     }
     ParamSection("命中后") {
         ChoiceRow(node, "onMatch", null, listOf("recognize" to "仅识别", "click" to "点击命中图片"), "recognize")
+        if (props.optString("onMatch", "recognize") == "click") {
+            FieldPair {
+                NumberField(node, "offsetX", "点击偏移 X", 0, min = -2000, max = 2000,
+                    allowNegative = true, modifier = Modifier.weight(1f))
+                NumberField(node, "offsetY", "点击偏移 Y", 0, min = -2000, max = 2000,
+                    allowNegative = true, modifier = Modifier.weight(1f))
+            }
+        }
     }
     ParamSection {
         FailureField(node, "onMiss", "continue", includeContinue = true)
