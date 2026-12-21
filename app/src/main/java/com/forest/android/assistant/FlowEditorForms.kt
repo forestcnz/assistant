@@ -106,7 +106,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                             NumberField(node, "duration", "按下时长 ms", 50, min = 0)
                         }
                         RetrySection(node)
-                        ParamSection { FailureField(node, "failure", "skip") }
+                        ParamSection { FailureField(node, "failure", "skip", label = "操作失败时") }
                     }
                     "swipe" -> {
                         ParamSection("滑动坐标") {
@@ -121,7 +121,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                             NumberField(node, "duration", "滑动时长 ms", 300, min = 0)
                         }
                         RetrySection(node)
-                        ParamSection { FailureField(node, "failure", "skip") }
+                        ParamSection { FailureField(node, "failure", "skip", label = "操作失败时") }
                     }
                     "repeatClick" -> {
                         ParamSection("点击位置") {
@@ -139,7 +139,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                             }
                         }
                         RetrySection(node)
-                        ParamSection { FailureField(node, "failure", "skip") }
+                        ParamSection { FailureField(node, "failure", "skip", label = "操作失败时") }
                     }
                     "wait" -> ParamSection("等待") {
                         NumberField(node, "duration", "等待时间 ms", 1000, min = 0)
@@ -207,7 +207,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                             }
                             RetryFields(node)
                         }
-                        ParamSection { FailureField(node, "onTimeout", "skip", includeContinue = true) }
+                        ParamSection { FailureField(node, "onTimeout", "skip", label = "超时后", includeContinue = true) }
                     }
                     "waitClick" -> WaitClickParams(node)
                     "multiImage" -> MultiImageParams(node)
@@ -492,6 +492,7 @@ private fun FlowEditorActivity.FailureField(
     node: JSONObject,
     key: String,
     default: String,
+    label: String = "失败处理",
     includeContinue: Boolean = false,
     includeSkip: Boolean = true
 ) {
@@ -507,7 +508,7 @@ private fun FlowEditorActivity.FailureField(
         add("start" to "回到开头")
         anchors.forEach { add("goto:$it" to "跳转：$it") }
     }
-    ChoiceRow(node, key, "失败处理", options, default)
+    ChoiceRow(node, key, label, options, default)
 }
 
 @Composable
@@ -614,10 +615,10 @@ private fun FlowEditorActivity.ImageParams(node: JSONObject, nearCenter: Boolean
         }
     }
     ParamSection {
-        FailureField(node, "onMiss", "continue", includeContinue = true)
+        FailureField(node, "onMiss", "continue", label = "未命中时", includeContinue = true)
         if (props.optString("onMatch", "recognize") == "click") {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
-            FailureField(node, "failure", "skip")
+            FailureField(node, "failure", "skip", label = "点击失败时")
         }
     }
 }
@@ -642,10 +643,10 @@ private fun FlowEditorActivity.TextParams(node: JSONObject) {
         ChoiceRow(node, "onMatch", null, listOf("recognize" to "仅识别", "click" to "点击命中位置"), "recognize")
     }
     ParamSection {
-        FailureField(node, "onMiss", "continue", includeContinue = true)
+        FailureField(node, "onMiss", "continue", label = "未命中时", includeContinue = true)
         if (props.optString("onMatch", "recognize") == "click") {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
-            FailureField(node, "failure", "skip")
+            FailureField(node, "failure", "skip", label = "点击失败时")
         }
     }
 }
@@ -662,7 +663,7 @@ private fun FlowEditorActivity.WaitConditionParams(node: JSONObject) {
         }
         RetryFields(node)
     }
-    ParamSection { FailureField(node, "onTimeout", "skip", includeContinue = true) }
+    ParamSection { FailureField(node, "onTimeout", "skip", label = "超时后", includeContinue = true) }
 }
 
 @Composable
@@ -703,7 +704,7 @@ private fun FlowEditorActivity.WaitClickParams(node: JSONObject) {
         }
     }
     ParamSection {
-        FailureField(node, "onMiss", "skip", includeContinue = true)
+        FailureField(node, "onMiss", "skip", label = "未命中时", includeContinue = true)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
         ChoiceRow(node, "failure", "重定位后仍点击失败",
             listOf("stop" to "停止报错", "skip" to "记录跳过"), "skip")
@@ -738,10 +739,10 @@ private fun FlowEditorActivity.MultiImageParams(node: JSONObject) {
         }
     }
     ParamSection {
-        FailureField(node, "onMiss", "continue", includeContinue = true)
+        FailureField(node, "onMiss", "continue", label = "未命中时", includeContinue = true)
         if (props.optString("onMatch", "recognize") == "click") {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
-            FailureField(node, "failure", "skip")
+            FailureField(node, "failure", "skip", label = "点击失败时")
         }
     }
 }
