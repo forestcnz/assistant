@@ -50,6 +50,7 @@ import kotlinx.coroutines.withContext
 internal fun MainActivity.TaskMenuDialog(
     taskName: String, onDismiss: () -> Unit, onEditFlow: () -> Unit, onEditScript: () -> Unit, onRename: () -> Unit,
     onDelete: () -> Unit, onManageAssets: () -> Unit, onLoop: () -> Unit,
+    onDesignSize: () -> Unit,
     onSchedule: () -> Unit, onExportZip: () -> Unit, onHistory: () -> Unit
 ) {
     val runState by ScriptRunner.state.collectAsState()
@@ -65,6 +66,7 @@ internal fun MainActivity.TaskMenuDialog(
     }
     val taskType = if (visual) "流程任务" else "脚本任务"
     val config = remember(taskName, taskMetadataVersion) { TaskManager.readConfig(this@TaskMenuDialog, taskName) }
+    val designSizeText = if (config.hasDesignSize()) "${config.designWidth}×${config.designHeight}" else "未设置（按原始像素）"
     val scheduleNow = schedules[taskName]
     DetailPage("任务详情", taskType + (latestRun?.let { " · 最近运行" + it.outcome.label } ?: " · 尚未运行"), onDismiss,
         compact = true,
@@ -141,6 +143,9 @@ internal fun MainActivity.TaskMenuDialog(
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             DesignRow("循环执行", loop, R.drawable.ic_loop, enabled = !runState.running, compact = true, onClick = onLoop)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            // 设计尺寸会影响所有坐标和区域 API 的缩放换算，可在 App 内直接查看和修改。
+            DesignRow("设计尺寸", designSizeText, R.drawable.ic_monitor, enabled = !runState.running, compact = true, onClick = onDesignSize)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             DesignRow("定时运行", schedules[taskName]?.describe() ?: "尚未设置运行时间", R.drawable.ic_clock, compact = true, onClick = onSchedule)
         }
@@ -222,6 +227,47 @@ internal fun MainActivity.LoopDialog(
         Text("每轮从头执行整个任务，与脚本或流程内部的循环分别设置。",
             Modifier.fillMaxWidth().padding(vertical = 2.dp), fontSize = 10.sp, lineHeight = 15.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 设计尺寸设置：决定脚本坐标是否按基准分辨率缩放；两项都留空可关闭缩放。 */
+@Composable
+internal fun MainActivity.DesignSizeDialog(
+    taskName: String, width: String, height: String,
+    onWidthChange: (String) -> Unit, onHeightChange: (String) -> Unit,
+    onDismiss: () -> Unit, onSave: () -> Unit
+) {
+    val widthTrimmed = width.trim()
+    val heightTrimmed = height.trim()
+    val widthBlank = widthTrimmed.isEmpty()
+    val heightBlank = heightTrimmed.isEmpty()
+    val bothBlank = widthBlank && heightBlank
+    val widthParsed = widthTrimmed.toIntOrNull()
+    val heightParsed = heightTrimmed.toIntOrNull()
+    val valid = bothBlank || (!widthBlank && !heightBlank &&
+        widthParsed != null && heightParsed != null && widthParsed > 0 && heightParsed > 0)
+    DetailPage("设计尺寸", taskName, onDismiss, compact = true,
+        footer = { PrimaryAction("保存设计尺寸", valid, onClick = onSave) }) {
+        InfoNotice("设计尺寸用于坐标缩放：脚本坐标会按真机分辨率除以设计尺寸换算。纯坐标录制或流程片段与目标尺寸不一致时会出现固定偏移；不需要缩放时把两项都留空。", compact = true)
+        SectionLabel("缩放基准", compact = true)
+        DesignField(
+            "设计宽度", width, onWidthChange,
+            if (widthBlank && !heightBlank) "宽度和高度需同时填写或同时留空。" else "基准分辨率宽度（像素），例如 1080。",
+            KeyboardType.Number, compact = true,
+            error = if (!widthBlank && heightBlank) "请同时填写设计高度" else null
+        )
+        DesignField(
+            "设计高度", height, onHeightChange,
+            if (heightBlank && !widthBlank) "宽度和高度需同时填写或同时留空。" else "基准分辨率高度（像素），例如 2400。",
+            KeyboardType.Number, compact = true,
+            error = if (!heightBlank && widthBlank) "请同时填写设计宽度" else null
+        )
+        if (!valid) InfoNotice("请填写正整数的设计宽度和高度，或将两项都留空。", error = true, compact = true)
+        else InfoNotice(
+            if (bothBlank) "当前为关闭缩放：脚本坐标按真机原始像素执行。"
+            else "运行时会把 ${widthParsed}×${heightParsed} 的设计坐标换算到真机分辨率。",
+            compact = true
+        )
     }
 }
 

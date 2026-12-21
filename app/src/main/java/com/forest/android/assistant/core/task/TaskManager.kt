@@ -358,6 +358,26 @@ object TaskManager {
         writeAtomic(file, config.put("loop", savedLoop).toString(2) + "\n")
     }
 
+    /** 保存设计尺寸（config.json 的 designSize）；宽度/高度都传 null 表示关闭坐标缩放，保留其他字段。 */
+    @Synchronized
+    fun updateDesignSize(context: Context, name: String, designWidth: Int?, designHeight: Int?): Result<Unit> = runCatching {
+        requireTasksIdle()
+        require((designWidth == null && designHeight == null) ||
+            (designWidth != null && designHeight != null && designWidth > 0 && designHeight > 0)) {
+            "请同时填写正整数的设计宽度和高度，或两项都留空"
+        }
+        val directory = checkedTaskDir(context, name)
+        check(File(directory, "task.js").isFile) { "任务不存在" }
+        val file = File(directory, "config.json")
+        val config = if (file.isFile) JSONObject(file.readText()) else JSONObject().put("name", name)
+        if (designWidth == null || designHeight == null) {
+            config.remove("designSize")
+        } else {
+            config.put("designSize", JSONArray().put(designWidth).put(designHeight))
+        }
+        writeAtomic(file, config.toString(2) + "\n")
+    }
+
     private const val MAX_DURATION_SEC = 2_147_483_647L
 
     // ==================== 素材（images/） ====================

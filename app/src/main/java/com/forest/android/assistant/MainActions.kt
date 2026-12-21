@@ -100,6 +100,43 @@ internal fun MainActivity.saveLoopSettings(taskName: String) {
         .onFailure { Toast.makeText(this, it.message ?: "循环设置保存失败", Toast.LENGTH_LONG).show() }
 }
 
+/** 读取任务当前设计尺寸，两项均未配置时输入框留空，供用户填写或保持关闭。 */
+internal fun MainActivity.openDesignSizeSettings(taskName: String) {
+    val config = TaskManager.readConfig(this, taskName)
+    designWidthValue = if (config.hasDesignSize()) config.designWidth.toString() else ""
+    designHeightValue = if (config.hasDesignSize()) config.designHeight.toString() else ""
+    designSizeEditing = taskName
+}
+
+/** 校验设计尺寸输入：两项都留空表示清除缩放，否则必须同时为正整数。 */
+internal fun MainActivity.saveDesignSizeSettings(taskName: String) {
+    val widthText = designWidthValue.trim()
+    val heightText = designHeightValue.trim()
+    if (widthText.isEmpty() && heightText.isEmpty()) {
+        TaskManager.updateDesignSize(this, taskName, null, null)
+            .onSuccess {
+                designSizeEditing = null
+                taskMetadataVersion++
+                Toast.makeText(this, "已清除设计尺寸，坐标按原始像素执行", Toast.LENGTH_SHORT).show()
+            }
+            .onFailure { Toast.makeText(this, it.message ?: "设计尺寸保存失败", Toast.LENGTH_LONG).show() }
+        return
+    }
+    val width = widthText.toIntOrNull()
+    val height = heightText.toIntOrNull()
+    if (width == null || height == null || width <= 0 || height <= 0) {
+        Toast.makeText(this, "请同时填写正整数的设计宽度和高度，或两项都留空", Toast.LENGTH_LONG).show()
+        return
+    }
+    TaskManager.updateDesignSize(this, taskName, width, height)
+        .onSuccess {
+            designSizeEditing = null
+            taskMetadataVersion++
+            Toast.makeText(this, "已设置设计尺寸：${width}×${height}", Toast.LENGTH_SHORT).show()
+        }
+        .onFailure { Toast.makeText(this, it.message ?: "设计尺寸保存失败", Toast.LENGTH_LONG).show() }
+}
+
 /** 把对话框输入解析为定时设置；参数非法返回 null */
 internal fun MainActivity.buildSchedule(taskName: String): ScheduleManager.Schedule? = when (scheduleType) {
     ScheduleManager.Type.ONCE_AFTER_MINUTES -> {

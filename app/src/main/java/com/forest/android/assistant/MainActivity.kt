@@ -100,6 +100,11 @@ class MainActivity : ComponentActivity() {
     internal var loopDurationUnit by mutableStateOf(DurationUnit.MINUTE)
     internal var loopIntervalValue by mutableStateOf("0")
 
+    /** 任务的设计尺寸设置，保存到 config.json 的 designSize（两项留空表示关闭缩放）。 */
+    internal var designSizeEditing by mutableStateOf<String?>(null)
+    internal var designWidthValue by mutableStateOf("")
+    internal var designHeightValue by mutableStateOf("")
+
     internal enum class DurationUnit(val label: String, val seconds: Long) {
         SECOND("秒", 1), MINUTE("分钟", 60), HOUR("小时", 3600)
     }
@@ -341,6 +346,9 @@ class MainActivity : ComponentActivity() {
             loopDurationValue = savedInstanceState.getString("loop_duration", loopDurationValue)
             loopIntervalValue = savedInstanceState.getString("loop_interval", loopIntervalValue)
             loopDurationUnit = DurationUnit.entries.firstOrNull { it.name == savedInstanceState.getString("loop_unit") } ?: loopDurationUnit
+            designSizeEditing = savedInstanceState.getString("design_size_task")
+            designWidthValue = savedInstanceState.getString("design_width", designWidthValue)
+            designHeightValue = savedInstanceState.getString("design_height", designHeightValue)
             scheduleEditing = savedInstanceState.getString("schedule_task")
             scheduleEditing?.let { currentSchedule = ScheduleManager.scheduleOf(this, it) }
             scheduleType = ScheduleManager.Type.entries.firstOrNull { it.name == savedInstanceState.getString("schedule_type") } ?: scheduleType
@@ -459,6 +467,9 @@ class MainActivity : ComponentActivity() {
         outState.putString("loop_duration", loopDurationValue)
         outState.putString("loop_interval", loopIntervalValue)
         outState.putString("loop_unit", loopDurationUnit.name)
+        outState.putString("design_size_task", designSizeEditing)
+        outState.putString("design_width", designWidthValue)
+        outState.putString("design_height", designHeightValue)
         outState.putString("schedule_task", scheduleEditing)
         outState.putString("schedule_type", scheduleType.name)
         outState.putString("schedule_value", scheduleValue)

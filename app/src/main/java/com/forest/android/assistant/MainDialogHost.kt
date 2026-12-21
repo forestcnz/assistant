@@ -99,6 +99,9 @@ internal fun MainActivity.MainDialogHost() {
             onLoop = {
                 openLoopSettings(name)
             },
+            onDesignSize = {
+                openDesignSizeSettings(name)
+            },
             onSchedule = {
                 scheduleEditing = name
                 currentSchedule = ScheduleManager.scheduleOf(this, name)
@@ -293,6 +296,18 @@ internal fun MainActivity.MainDialogHost() {
             onIntervalChange = { loopIntervalValue = it },
             onDismiss = { loopEditing = null },
             onSave = { saveLoopSettings(name) }
+        )
+    }
+
+    designSizeEditing?.let { name ->
+        DesignSizeDialog(
+            taskName = name,
+            width = designWidthValue,
+            height = designHeightValue,
+            onWidthChange = { designWidthValue = it },
+            onHeightChange = { designHeightValue = it },
+            onDismiss = { designSizeEditing = null },
+            onSave = { saveDesignSizeSettings(name) }
         )
     }
 
