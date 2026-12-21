@@ -70,7 +70,7 @@ class UpdateTransferTest {
             listOf(update.manifest.apkUrl, "$CNB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk"),
             update.urls,
         )
-        UpdateTransfer(folder.root, update, reservedSpace = 0, openConnection = { uri ->
+        UpdateTransfer(folder.root, update, openConnection = { uri ->
             val url = uri.toURL()
             connection(url) { request ->
                 val probe = request.getRequestProperty("Range") == "bytes=0-0"
@@ -90,7 +90,7 @@ class UpdateTransferTest {
     @Test
     fun fallsBackToPrimarySourceWhenMirrorDownloadFails() {
         val update = mirroredDownload("fallback.apk")
-        UpdateTransfer(folder.root, update, reservedSpace = 0, openConnection = { uri ->
+        UpdateTransfer(folder.root, update, openConnection = { uri ->
             val url = uri.toURL()
             connection(url) { request ->
                 val probe = request.getRequestProperty("Range") == "bytes=0-0"
@@ -142,7 +142,7 @@ class UpdateTransferTest {
 
     private fun run(vararg responses: HttpsURLConnection) {
         val remaining = responses.iterator()
-        UpdateTransfer(folder.root, download, reservedSpace = 0, openConnection = { remaining.next() }).run {}
+        UpdateTransfer(folder.root, download, openConnection = { remaining.next() }).run {}
         assertFalse(remaining.hasNext())
     }
 

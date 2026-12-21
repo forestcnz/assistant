@@ -51,9 +51,7 @@ internal fun AppUpdatePage(
         state.checking -> "正在检查…"
         state.notice != null -> state.notice
         phase == DownloadPhase.STARTING -> "正在准备下载…"
-        downloading && state.incremental -> "正在下载增量包 ${(progress * 100).toInt()}%"
         downloading -> "正在下载 ${(progress * 100).toInt()}%"
-        phase == DownloadPhase.ASSEMBLING -> "正在合成安装包…"
         phase == DownloadPhase.VERIFYING -> "正在校验安装包…"
         phase == DownloadPhase.READY -> "下载完成，可以安装。"
         update != null -> "新版 ${update.tag} · ${Formatter.formatShortFileSize(context, update.sizeBytes)}"
@@ -67,10 +65,7 @@ internal fun AppUpdatePage(
                 if (update != null) Box(Modifier.weight(1f)) { PrimaryAction("下载更新", icon = R.drawable.ic_import, onClick = model::startDownload) }
             }
             DownloadPhase.DOWNLOADING -> SecondaryAction("取消下载", onClick = model::cancelDownload)
-            DownloadPhase.INTERRUPTED -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.weight(1f)) { SecondaryAction("下载完整包", onClick = model::downloadFullPackage) }
-                Box(Modifier.weight(1f)) { PrimaryAction("立即重试", onClick = model::retryDownload) }
-            }
+            DownloadPhase.INTERRUPTED -> PrimaryAction("立即重试", onClick = model::retryDownload)
             DownloadPhase.READY -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f)) { SecondaryAction("删除安装包", onClick = model::cancelDownload) }
                 Box(Modifier.weight(1f)) { PrimaryAction("立即安装", onClick = onInstall) }
@@ -99,18 +94,18 @@ internal fun AppUpdatePage(
             else -> "版本状态"
         }) {
             Text(status.ifBlank { "点击检查更新，获取最新正式版本。" }, fontSize = 12.sp, lineHeight = 21.sp)
-            if (state.checking || phase in listOf(DownloadPhase.STARTING, DownloadPhase.ASSEMBLING, DownloadPhase.VERIFYING)) {
+            if (state.checking || phase in listOf(DownloadPhase.STARTING, DownloadPhase.VERIFYING)) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             }
             if (showProgress) {
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                 Text("${Formatter.formatShortFileSize(context, state.receivedBytes)} / ${Formatter.formatShortFileSize(context, state.downloadSizeBytes)}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else update?.let { Text("完整包 ${Formatter.formatShortFileSize(context, it.sizeBytes)} · 优先下载增量包", fontSize = 11.sp) }
+            } else update?.let { Text("完整包 ${Formatter.formatShortFileSize(context, it.sizeBytes)}", fontSize = 11.sp) }
             if (phase != DownloadPhase.IDLE) {
-                val stage = when (phase) { DownloadPhase.ASSEMBLING -> 1; DownloadPhase.VERIFYING -> 2; DownloadPhase.READY -> 3; else -> 0 }
+                val stage = when (phase) { DownloadPhase.VERIFYING -> 1; DownloadPhase.READY -> 2; else -> 0 }
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf("下载", "合成", "校验", "安装").forEachIndexed { index, label ->
+                    listOf("下载", "校验", "安装").forEachIndexed { index, label ->
                         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.fillMaxWidth().height(3.dp).background(Color(if (index <= stage) AppPalette.PRIMARY else AppPalette.OUTLINE_VARIANT)))
                             Text(label, fontSize = 10.sp, modifier = Modifier.padding(top = 8.dp), color = Color(AppPalette.ON_SURFACE_VARIANT))
@@ -119,7 +114,7 @@ internal fun AppUpdatePage(
                 }
             }
         }
-        if (interrupted) InfoNotice("可以重新下载；如果增量更新不可用，可改用完整安装包。", warning = true)
+        if (interrupted) InfoNotice("可以重新下载。", warning = true)
         else InfoNotice(if (state.official == false) "应用内更新仅适用于正式签名版本。" else "下载后会校验安装包，准备完成后再交给系统安装器。")
     }
 }

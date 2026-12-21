@@ -104,7 +104,7 @@ class CnbClient:
             "asset_name": name,
             "size": size,
             "overwrite": overwrite,
-            # 0 表示永久保留，保证历史版本和增量包长期可下载。
+            # 0 表示永久保留，保证历史版本长期可下载。
             "ttl": 0,
         })
         if not isinstance(target, dict) or not target.get("upload_url") or not target.get("verify_url"):

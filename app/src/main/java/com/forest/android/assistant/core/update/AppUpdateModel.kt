@@ -22,7 +22,7 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
-internal enum class DownloadPhase { IDLE, STARTING, DOWNLOADING, INTERRUPTED, ASSEMBLING, VERIFYING, READY }
+internal enum class DownloadPhase { IDLE, STARTING, DOWNLOADING, INTERRUPTED, VERIFYING, READY }
 
 internal data class AppUpdateState(
     val currentVersion: String = BuildConfig.VERSION_NAME,
@@ -34,8 +34,6 @@ internal data class AppUpdateState(
     val downloadPhase: DownloadPhase = DownloadPhase.IDLE,
     val receivedBytes: Long = 0,
     val downloadSizeBytes: Long = 0,
-    val incremental: Boolean = false,
-    val useFullPackage: Boolean = false,
 )
 
 internal class AppUpdateModel(application: Application) : AndroidViewModel(application) {
@@ -72,8 +70,6 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                     availableUpdate = saved?.manifest,
                     downloadPhase = if (saved == null) DownloadPhase.IDLE else DownloadPhase.DOWNLOADING,
                     downloadSizeBytes = saved?.sizeBytes ?: 0,
-                    incremental = saved?.patch != null,
-                    useFullPackage = saved?.manifest?.sha256 == failedPatchTarget(),
                 )
             }
         }
@@ -115,8 +111,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
             }
             val latest = manifest.takeIf { notice == null }
             mutableState.update {
-                it.copy(checking = false, availableUpdate = latest, notice = notice,
-                    useFullPackage = latest?.sha256 == failedPatchTarget())
+                it.copy(checking = false, availableUpdate = latest, notice = notice)
             }
         }
     }
@@ -125,25 +120,17 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
         mutableState.update { it.copy(notice = message) }
     }
 
-    fun startDownload() = downloadPackage(forceFull = false)
-
-    /** 中断后可主动改用完整包，清理旧下载后仍沿用相同校验流程。 */
-    fun downloadFullPackage() = downloadPackage(forceFull = true)
-
-    private fun downloadPackage(forceFull: Boolean) {
+    fun startDownload() {
         viewModelScope.launch {
             downloadMutex.withLock {
                 val current = state.value
-                if (current.checking || (current.downloadPhase != DownloadPhase.IDLE &&
-                        !(forceFull && current.downloadPhase == DownloadPhase.INTERRUPTED))) return@withLock
+                if (current.checking || current.downloadPhase != DownloadPhase.IDLE) return@withLock
                 val manifest = current.availableUpdate ?: return@withLock
                 showDownload(DownloadPhase.STARTING)
                 try {
                     val download = withContext(Dispatchers.IO) {
-                        if (forceFull) currentDownload?.let { downloads.clear(it) }
-                        downloads.start(manifest, forceFull || current.useFullPackage)
+                        downloads.start(manifest)
                     }
-                    if (forceFull) mutableState.update { it.copy(useFullPackage = true) }
                     currentDownload = download
                     enqueue(download)
                 } catch (error: CancellationException) {
@@ -222,13 +209,8 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
             when (progress.status) {
                 DownloadStatus.COMPLETE -> {
                     try {
-                        if (withContext(Dispatchers.IO) { downloads.needsAssembly(download) }) {
-                            showDownload(DownloadPhase.ASSEMBLING)
-                            withContext(Dispatchers.IO) { downloads.assembleApk(download) }
-                        } else {
-                            showDownload(DownloadPhase.VERIFYING)
-                            withContext(Dispatchers.IO) { downloads.verifiedApk(download) }
-                        }
+                        showDownload(DownloadPhase.VERIFYING)
+                        withContext(Dispatchers.IO) { downloads.verifiedApk(download) }
                         showDownload(DownloadPhase.READY)
                     } catch (error: CancellationException) {
                         throw error
@@ -237,15 +219,11 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                     }
                 }
                 DownloadStatus.INTERRUPTED -> {
-                    if (progress.assetMissing && download.patch != null) {
-                        failDownload(download, "增量包不可用")
-                    } else {
-                        val message = when {
-                            progress.assetMissing -> "安装包暂不可用"
-                            else -> progress.message ?: "下载中断，可立即重试"
-                        }
-                        showDownload(DownloadPhase.INTERRUPTED, message, progress.received)
+                    val message = when {
+                        progress.assetMissing -> "安装包暂不可用"
+                        else -> progress.message ?: "下载中断，可立即重试"
                     }
+                    showDownload(DownloadPhase.INTERRUPTED, message, progress.received)
                 }
                 DownloadStatus.ACTIVE -> showDownload(DownloadPhase.DOWNLOADING, receivedBytes = progress.received)
             }
@@ -275,22 +253,13 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
     private suspend fun failDownload(download: UpdateDownload, reason: String) {
         withContext(Dispatchers.IO) { downloads.clear(download) }
         currentDownload = null
-        if (download.patch != null) {
-            prefs.edit().putString("failed_patch_target", download.manifest.sha256).apply()
-            showDownload(DownloadPhase.IDLE, "增量更新失败，请下载完整包")
-        } else {
-            showDownload(DownloadPhase.IDLE, reason)
-        }
+        showDownload(DownloadPhase.IDLE, reason)
     }
-
-    private fun failedPatchTarget(): String = prefs.getString("failed_patch_target", "").orEmpty()
 
     private fun showDownload(phase: DownloadPhase, notice: String? = null, receivedBytes: Long = 0) {
         mutableState.update {
             it.copy(downloadPhase = phase, receivedBytes = receivedBytes, notice = notice,
-                downloadSizeBytes = currentDownload?.sizeBytes ?: 0,
-                incremental = currentDownload?.patch != null,
-                useFullPackage = it.availableUpdate?.sha256 == failedPatchTarget())
+                downloadSizeBytes = currentDownload?.sizeBytes ?: 0)
         }
     }
 

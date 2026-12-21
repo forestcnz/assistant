@@ -24,14 +24,13 @@ import java.util.UUID
 internal data class UpdateDownload(
     val fileName: String,
     val manifest: UpdateManifest,
-    val patch: UpdatePatch? = null,
     val legacyId: Long? = null,
 ) {
-    val sizeBytes get() = patch?.sizeBytes ?: manifest.sizeBytes
-    val url get() = patch?.url ?: manifest.apkUrl
-    // 完整包或增量包的下载源，CNB 地址由已校验的 GitHub 地址推导。
+    val sizeBytes get() = manifest.sizeBytes
+    val url get() = manifest.apkUrl
+    // 下载源为 GitHub 地址，CNB 地址由已校验的 GitHub 地址推导。
     val urls get() = listOfNotNull(url, mirrorUpdateUrl(url)).distinct()
-    val payloadName get() = if (patch == null) fileName else "$fileName.hdiff"
+    val payloadName get() = fileName
     val partialName get() = "$payloadName.download"
     val workName get() = "app-update-$fileName"
 }
@@ -104,11 +103,9 @@ internal class UpdateDownloads(
             val manifest = json.optJSONObject("manifest")
                 ?: json.getJSONArray("offers").getJSONObject(0).getJSONObject("manifest")
             val update = UpdateManifest.parse(manifest)
-            val patch = if (json.has("patchUrl")) {
-                val url = json.getString("patchUrl")
-                requireNotNull(update.patches.firstOrNull { it.url == url })
-            } else null
-            UpdateDownload(name, update, patch, id)
+            // 旧版本可能保存过增量更新下载记录，这类记录不再支持，直接清理。
+            require(!json.has("patchUrl"))
+            UpdateDownload(name, update, id)
         } catch (_: Exception) {
             prefs.edit().remove("download").apply()
             if (fileNamePattern.matches(name)) removeFiles(id, name)
@@ -116,19 +113,17 @@ internal class UpdateDownloads(
         }
     }
 
-    fun start(manifest: UpdateManifest, fullPackage: Boolean): UpdateDownload {
+    fun start(manifest: UpdateManifest): UpdateDownload {
         val directory = updateDirectory()
         check(directory.isDirectory || directory.mkdirs()) { "无法创建下载目录" }
-        val patch = if (fullPackage) null else matchingPatch(manifest, directory)
         check(directory.usableSpace >= manifest.sizeBytes) { "设备空间不足，请清理后重试" }
-        val download = UpdateDownload("${UUID.randomUUID()}.apk", manifest, patch)
+        val download = UpdateDownload("${UUID.randomUUID()}.apk", manifest)
         save(download)
         return download
     }
 
     private fun save(download: UpdateDownload) {
         val json = JSONObject().put("fileName", download.fileName).put("manifest", download.manifest.toJson())
-        download.patch?.let { json.put("patchUrl", it.url) }
         check(prefs.edit().putString("download", json.toString()).commit()) { "无法保存下载记录" }
     }
 
@@ -146,27 +141,9 @@ internal class UpdateDownloads(
         return replacement
     }
 
-    private fun matchingPatch(manifest: UpdateManifest, directory: File): UpdatePatch? {
-        val installed = installedPackage()
-        val patchSpace = directory.usableSpace - manifest.sizeBytes
-        val candidates = manifest.patches.filter {
-            it.fromVersionCode == installed.longVersionCodeCompat && it.sizeBytes <= patchSpace
-        }
-        if (candidates.isEmpty()) return null
-        val base = baseApk(installed) ?: return null
-        val hash = runCatching { sha256(base) }.getOrNull() ?: return null
-        return candidates.filter { it.fromSha256 == hash }.minByOrNull { it.sizeBytes }
-    }
-
-    private fun baseApk(installed: PackageInfo): File? {
-        val info = installed.applicationInfo ?: return null
-        if (!info.splitSourceDirs.isNullOrEmpty()) return null
-        return info.sourceDir?.let(::File)?.takeIf { it.isFile && it.canRead() }
-    }
-
     suspend fun status(download: UpdateDownload): DownloadProgress {
         val directory = updateDirectory()
-        if ((download.patch != null || download.legacyId == null) && File(directory, download.fileName).isFile) {
+        if (download.legacyId == null && File(directory, download.fileName).isFile) {
             return DownloadProgress(DownloadStatus.COMPLETE)
         }
         val id = download.legacyId
@@ -229,43 +206,13 @@ internal class UpdateDownloads(
         if (id != null) runCatching { manager.remove(id) }
         runCatching {
             val directory = updateDirectory()
+            // 同时清理旧版本可能遗留的增量包文件。
             for (payload in listOf(fileName, "$fileName.hdiff")) {
                 File(directory, payload).delete()
                 File(directory, "$payload.download").delete()
                 File(directory, "$payload.download.etag").delete()
             }
             File(directory, "$fileName.part.apk").delete()
-        }
-    }
-
-    fun needsAssembly(download: UpdateDownload): Boolean =
-        download.patch != null && !File(updateDirectory(), download.fileName).isFile
-
-    fun assembleApk(download: UpdateDownload) {
-        val patch = requireNotNull(download.patch)
-        val directory = updateDirectory()
-        val payload = File(directory, download.payloadName)
-        require(payload.isFile && payload.length() == patch.sizeBytes && sha256(payload) == patch.sha256) {
-            "增量包校验失败"
-        }
-        val installed = installedPackage()
-        val base = baseApk(installed)
-        require(installed.longVersionCodeCompat == patch.fromVersionCode && base != null && sha256(base) == patch.fromSha256) {
-            "旧版 APK 与增量包不匹配"
-        }
-        val target = File(directory, download.fileName)
-        val temporary = File(directory, "${download.fileName}.part.apk")
-        temporary.delete()
-        check(directory.usableSpace >= download.manifest.sizeBytes) { "设备空间不足，请清理后重试" }
-        try {
-            ApkPatch.apply(base, payload, temporary, download.manifest.sizeBytes)
-            verifyApk(temporary, download.manifest)
-            // 同目录 rename 是原子替换（Android 7 没有 java.nio.file）
-            check(temporary.renameTo(target)) { "无法完成更新包合并" }
-            if (download.legacyId != null) runCatching { manager.remove(download.legacyId) }
-            payload.delete()
-        } finally {
-            temporary.delete()
         }
     }
 

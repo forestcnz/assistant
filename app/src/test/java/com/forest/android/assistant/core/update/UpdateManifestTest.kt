@@ -27,8 +27,6 @@ class UpdateManifestTest {
     fun cnbMirrorOnlyRewritesVersionedReleaseUrlsFromThisRepository() {
         val github = "$GITHUB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk"
         assertEquals("$CNB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk", mirrorUpdateUrl(github))
-        val patch = "$GITHUB_RELEASES/download/v0.1.7/assistant-7-to-8.hdiff"
-        assertEquals("$CNB_RELEASES/download/v0.1.7/assistant-7-to-8.hdiff", mirrorUpdateUrl(patch))
         assertNull(mirrorUpdateUrl("https://example.com/assistant-v0.1.7-release.apk"))
     }
 
@@ -39,19 +37,10 @@ class UpdateManifestTest {
     }
 
     @Test
-    fun onlySmallerPatchesFromTheSameReleaseAreAccepted() {
+    fun parserIgnoresPreviouslyPublishedPatchFields() {
         val update = manifest()
-        val patch = UpdatePatch(7, "b".repeat(64), 256, "c".repeat(64),
-            "$GITHUB_RELEASES/download/v0.1.7/assistant-7-to-8.hdiff")
-        val entries = JSONArray()
-            .put(patch.toJson().put("format", "unknown"))
-            .put(patch.toJson().put("url", "https://example.com/assistant-7-to-8.hdiff"))
-            .put(patch.toJson().put("sizeBytes", 512))
-            .put(patch.toJson().put("fromVersionCode", update.versionCode))
-            .put(patch.toJson())
-        val parsed = UpdateManifest.parse(update.toJson().put("patches", entries))
-        assertEquals(listOf(patch), parsed.patches)
-        assertEquals(parsed, UpdateManifest.parse(JSONObject(parsed.toJson().toString())))
+        val json = update.toJson().put("patches", JSONArray().put(JSONObject().put("format", "hdiff-sd-zstd-v1")))
+        assertEquals(update, UpdateManifest.parse(json))
     }
 
     private fun manifest() = UpdateManifest(

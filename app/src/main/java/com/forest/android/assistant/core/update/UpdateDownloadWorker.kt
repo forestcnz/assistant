@@ -37,8 +37,7 @@ internal class UpdateDownloadWorker(context: Context, params: WorkerParameters) 
             }
             try {
                 val directory = downloads.updateDirectory()
-                val requiredSpace = if (download.patch == null) 0 else download.manifest.sizeBytes
-                val transfer = UpdateTransfer(directory, download, requiredSpace)
+                val transfer = UpdateTransfer(directory, download)
                 val notification = showNotification(download)
                 try {
                     transfer.run { ensureActive() }
@@ -69,7 +68,7 @@ internal class UpdateDownloadWorker(context: Context, params: WorkerParameters) 
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("雕雕助手 ${download.manifest.tag}")
-            .setContentText(if (download.patch == null) "正在下载更新" else "正在下载增量包")
+            .setContentText("正在下载更新")
             .setContentIntent(openApp)
             .setProgress(0, 0, true)
             .setOngoing(true)
@@ -90,7 +89,6 @@ internal class UpdateDownloadWorker(context: Context, params: WorkerParameters) 
 internal class UpdateTransfer(
     directory: File,
     private val download: UpdateDownload,
-    private val reservedSpace: Long,
     private val openConnection: (URI) -> HttpsURLConnection = { it.toURL().openConnection() as HttpsURLConnection },
 ) {
     private val target = File(directory, download.payloadName)
@@ -251,7 +249,7 @@ internal class UpdateTransfer(
             throw IOException("更新文件大小不符")
         }
         val reclaimed = if (start == 0L) partial.length() else 0L
-        if (remaining > partial.parentFile!!.usableSpace + reclaimed - reservedSpace) throw UpdateStorageException()
+        if (remaining > partial.parentFile!!.usableSpace + reclaimed) throw UpdateStorageException()
 
         connection.inputStream.use { input ->
             RandomAccessFile(partial, "rw").use { output ->
