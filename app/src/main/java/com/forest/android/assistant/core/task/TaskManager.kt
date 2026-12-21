@@ -593,8 +593,8 @@ object TaskManager {
 
     private fun scaffoldConfig(name: String, scaffold: Scaffold): String {
         val designSize = when (scaffold) {
-            Scaffold.BLANK -> "null"
-            Scaffold.VISUAL -> "[1920, 1080]"
+            // 空白与可视化流程默认不设置设计尺寸，坐标按真机原始像素执行，避免录制坐标被缩放。
+            Scaffold.BLANK, Scaffold.VISUAL -> "null"
             else -> "[1080, 1920]"
         }
         return """
