@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.ScriptJs" parent="Theme.ScriptJs.Base">
+    <style name="Theme.SpeedRun" parent="Theme.SpeedRun.Base">
         <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
         <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
         <item name="android:windowSplashScreenBackground">@color/app_background</item>

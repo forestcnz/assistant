@@ -13,6 +13,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "assistant"
+rootProject.name = "diaodiao-speedrun"
 include(":app")
 include(":speed-runtime")

@@ -22,7 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 
-/** Loaded inside the selected app. No dependency on the assistant's classes. */
+/** Loaded inside the selected app. No dependency on the host app's classes. */
 public final class SpeedInitProvider extends ContentProvider {
     private JSONObject config;
     private File stateFile, statusFile;
@@ -116,7 +116,7 @@ public final class SpeedInitProvider extends ContentProvider {
             String[] packages = getContext().getPackageManager().getPackagesForUid(Binder.getCallingUid());
             boolean matches = false;
             if (packages != null) for (String name : packages) if (host.equals(name)) matches = true;
-            if (!matches) throw new SecurityException("调用方不是配置的助手");
+            if (!matches) throw new SecurityException("调用方不是配置的雕雕快跑");
             Signature[] signatures = getContext().getPackageManager().getPackageInfo(host,
                     PackageManager.GET_SIGNING_CERTIFICATES).signingInfo.getApkContentsSigners();
             for (Signature signature : signatures) {
@@ -125,9 +125,9 @@ public final class SpeedInitProvider extends ContentProvider {
                 for (byte value : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
                 if (hex.toString().equals(config.getString("hostCertificate"))) return;
             }
-            throw new SecurityException("助手签名不匹配，请重新生成补丁");
+            throw new SecurityException("雕雕快跑签名不匹配，请重新生成补丁");
         } catch (SecurityException error) { throw error; }
-        catch (Exception error) { throw new SecurityException("无法校验助手身份", error); }
+        catch (Exception error) { throw new SecurityException("无法校验雕雕快跑身份", error); }
     }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {

@@ -1,16 +1,18 @@
-name: Android build and release
+name: Android build and release (雕雕快跑)
 
+# speed 分支独立发布：标签由维护者手动创建，仅推送 speed-v* 标签后触发打包发布；
+# 只响应 speed-v* 标签与手动触发，避免与 master 的 v* 标签冲突。
 on:
   push:
     tags:
-      - '**'
+      - 'speed-v*'
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: android-release-${{ github.ref }}
+  group: speedrun-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -58,8 +60,8 @@ jobs:
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/keystore"
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/keystore/assistant-release.jks"
-          echo "RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/keystore/assistant-release.jks" >> "$GITHUB_ENV"
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/keystore/speedrun-release.jks"
+          echo "RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/keystore/speedrun-release.jks" >> "$GITHUB_ENV"
 
       - name: Build debug and release APKs
         env:
@@ -87,12 +89,12 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             release_name="$GITHUB_REF_NAME"
           else
-            release_name="manual-${GITHUB_RUN_NUMBER}"
+            release_name="speed-build-${GITHUB_RUN_NUMBER}"
           fi
           safe_release_name="${release_name//\//-}"
-          echo "artifact_name=assistant-${safe_release_name}" >> "$GITHUB_OUTPUT"
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/assistant-${safe_release_name}-debug.apk"
-          cp app/build/outputs/apk/release/app-release.apk "dist/assistant-${safe_release_name}-release.apk"
+          echo "artifact_name=speedrun-${safe_release_name}" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/speedrun-${safe_release_name}-debug.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/speedrun-${safe_release_name}-release.apk"
           cd dist
           sha256sum *.apk > SHA256SUMS.txt
 
@@ -110,24 +112,32 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            if [[ "$GITHUB_REF_NAME" != speed-v* ]]; then
+              echo "::error::This workflow only publishes speed-v* tags (got: $GITHUB_REF_NAME)."
+              exit 1
+            fi
             tag="$GITHUB_REF_NAME"
-            title="Android build ${tag}"
+            title="雕雕快跑 ${tag}"
           else
-            tag="build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
-            title="Android build ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+            tag="speed-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+            title="雕雕快跑 手动构建 ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           fi
           notes=$(cat <<EOF
-          Automated Android build for ${GITHUB_REF_NAME}.
+          雕雕快跑（speed 分支）构建 ${GITHUB_REF_NAME}。
 
+          - 这是独立的预发布，不参与 master 分支雕雕助手的应用内更新（latest release）。
           - Commit: ${GITHUB_SHA}
           - Version: $(grep '^appVersionName=' gradle.properties | cut -d= -f2) ($(grep '^appVersionCode=' gradle.properties | cut -d= -f2))
-          - \`*-debug.apk\`: debug build, debug-signed. Installs from different CI runs may require uninstalling the previous build first because each runner uses its own debug signing key.
-          - \`*-release.apk\`: release build (non-minified), signed with the project release key. Debug and release APKs use different keys, so installing one over the other requires uninstalling first.
+          - \`speedrun-*-debug.apk\`: debug build, debug-signed. Installs from different CI runs may require uninstalling the previous build first because each runner uses its own debug signing key.
+          - \`speedrun-*-release.apk\`: release build (non-minified), signed with the project release key. Debug and release APKs use different keys, so installing one over the other requires uninstalling first.
           EOF
           )
-          # 若同名 Release 已存在（例如重置历史后重推标签），先删除旧的空 Release，保证发布步骤可重复执行
+          # 仅处理本工作流的 speed-v* / speed-build-* 标签；同名 Release 已存在时重建，不影响 master 的 v* Release
           gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
+          # 必须保持为预发布且不设为 latest：master 雕雕助手的应用内更新读取 releases/latest/download/update.json
           gh release create "$tag" dist/* \
             --title "$title" \
             --notes "$notes" \
-            --target "$GITHUB_SHA"
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --latest=false
