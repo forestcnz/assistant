@@ -31,6 +31,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -108,6 +109,11 @@ object TempScriptOverlay {
     private const val TOAST_MS = 1800L
     private const val FIRST_CLICK_DELAY_MS = 35L
     private const val PULSE_FRAME_MS = 33L
+    /** 底栏拖动位置单独记忆，退出临时脚本后仍保留上次摆放位置。 */
+    private const val BAR_PREFS = "temp_script_bar"
+    private const val KEY_BAR_X = "x"
+    private const val KEY_BAR_Y = "y"
+    private const val BAR_BOTTOM_MARGIN_DP = 11
 
     private enum class State { IDLE, CONFIG, PICK, RUNNING, DONE }
     private enum class ConfirmType { CLEAR, EXIT }
@@ -712,7 +718,7 @@ object TempScriptOverlay {
         val layer = MarkerLayer(context)
         val lpMarker = markerWindowParams(touchable = true)
         val bar = TempScriptBar(context)
-        val d = context.resources.displayMetrics.density
+        val savedBar = loadSavedBarPosition(context)
         val lpBar = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -720,11 +726,11 @@ object TempScriptOverlay {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            // 控制面板改为自适应宽度的紧凑悬浮条：底部水平居中，可按住任意位置拖动
+            // 控制面板改为自适应宽度的紧凑悬浮条：默认底部水平居中，可按住任意位置拖动并记住位置
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            x = 0
+            x = savedBar?.first ?: 0
             // 底栏避开导航栏与系统手势区，位置与运行横条的底边预留方式一致
-            y = navBottomInset(context, wm) + (11 * d).toInt()
+            y = savedBar?.second ?: barBottomInset(context, wm)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -1298,19 +1304,45 @@ object TempScriptOverlay {
         return point
     }
 
-    /** 内容切换导致悬浮条尺寸变化后，把位置钳回屏幕内，避免拖到边缘后换状态被挤出屏幕。 */
+    /** 临时脚本底栏距离屏幕底边的最小预留：避让导航栏与系统手势区，和运行横条一致。 */
+    private fun barBottomInset(context: Context, wm: WindowManager): Int {
+        val d = context.resources.displayMetrics.density
+        return navBottomInset(context, wm) + (BAR_BOTTOM_MARGIN_DP * d).toInt()
+    }
+
+    /** 读取上次拖动后的底栏位置；没有历史位置时保持默认底部居中。 */
+    private fun loadSavedBarPosition(context: Context): Pair<Int, Int>? {
+        val p = context.getSharedPreferences(BAR_PREFS, Context.MODE_PRIVATE)
+        if (!p.contains(KEY_BAR_X) || !p.contains(KEY_BAR_Y)) return null
+        return p.getInt(KEY_BAR_X, 0) to p.getInt(KEY_BAR_Y, 0)
+    }
+
+    /** 底栏拖动结束后写入独立偏好，不与其他悬浮窗位置混用。 */
+    private fun saveBarPosition() {
+        val ctx = appContext ?: return
+        val lp = barParams ?: return
+        ctx.getSharedPreferences(BAR_PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_BAR_X, lp.x)
+            .putInt(KEY_BAR_Y, lp.y)
+            .apply()
+    }
+
+    /** 内容切换导致悬浮条尺寸变化后，把位置钳回屏幕与系统栏安全区，避免拖到边缘后换状态被挤出屏幕。 */
     private fun clampBarPosition() {
         val wm = windowManager ?: return
         val view = barView ?: return
         val lp = barParams ?: return
+        val ctx = appContext ?: return
         val vw = view.width
         val vh = view.height
         if (vw <= 0 || vh <= 0) return
         val screen = realScreenSizePx() ?: return
         // Gravity.BOTTOM | CENTER_HORIZONTAL：x 以屏幕中线为零点，y 以屏幕底边为零点且向上为正
         val maxX = ((screen.x - vw) / 2).coerceAtLeast(0)
+        val minY = barBottomInset(ctx, wm)
+        val maxY = (screen.y - vh).coerceAtLeast(minY)
         val nx = lp.x.coerceIn(-maxX, maxX)
-        val ny = lp.y.coerceIn(0, (screen.y - vh).coerceAtLeast(0))
+        val ny = lp.y.coerceIn(minY, maxY)
         if (nx != lp.x || ny != lp.y) {
             lp.x = nx
             lp.y = ny
@@ -1318,6 +1350,7 @@ object TempScriptOverlay {
                 wm.updateViewLayout(view, lp)
             } catch (_: Exception) {
             }
+            saveBarPosition()
         }
     }
 
@@ -1698,6 +1731,9 @@ object TempScriptOverlay {
         private var dragStartX = 0
         private var dragStartY = 0
         private var dragging = false
+        /** 按下时命中的可点按钮；松手且未拖动时触发，拖动中会恢复透明度并取消点击。 */
+        private var pressTarget: View? = null
+        private var pressAlpha = 1f
 
         init {
             orientation = LinearLayout.VERTICAL
@@ -1722,6 +1758,43 @@ object TempScriptOverlay {
             dragStartX = lp?.x ?: 0
             dragStartY = lp?.y ?: 0
             dragging = false
+            // 整条底栏统一处理触摸：按钮不再单独消费事件，避免从「停止」等按钮上起手拖动时误触发点击
+            pressTarget = findClickableIn(this, event.rawX, event.rawY)
+            pressTarget?.let { target ->
+                pressAlpha = target.alpha
+                target.alpha = 0.72f
+            }
+        }
+
+        /** 在面板内查找触点下最深一层的可用按钮，用于抬手时按区域触发点击。 */
+        private fun findClickableIn(group: ViewGroup, rawX: Float, rawY: Float): View? {
+            val location = IntArray(2)
+            for (index in group.childCount - 1 downTo 0) {
+                val child = group.getChildAt(index)
+                if (child.visibility != View.VISIBLE) continue
+                child.getLocationOnScreen(location)
+                val inside = rawX >= location[0] && rawX < location[0] + child.width &&
+                    rawY >= location[1] && rawY < location[1] + child.height
+                if (!inside) continue
+                if (child is ViewGroup) {
+                    findClickableIn(child, rawX, rawY)?.let { return it }
+                }
+                if (child.isClickable && child.isEnabled) return child
+            }
+            return null
+        }
+
+        /** 判断抬手点是否仍在按钮区域内，拖出按钮再松开不应触发点击。 */
+        private fun isPointInsideView(view: View, rawX: Float, rawY: Float): Boolean {
+            val location = IntArray(2)
+            view.getLocationOnScreen(location)
+            return rawX >= location[0] && rawX < location[0] + view.width &&
+                rawY >= location[1] && rawY < location[1] + view.height
+        }
+
+        private fun clearPressedVisual() {
+            pressTarget?.let { it.alpha = pressAlpha }
+            pressTarget = null
         }
 
         private fun exceededSlop(event: MotionEvent): Boolean {
@@ -1742,30 +1815,18 @@ object TempScriptOverlay {
             val dy = (event.rawY - dragDownY).toInt()
             // Gravity.BOTTOM | CENTER_HORIZONTAL 下：x 相对屏幕中线，y 相对屏幕底边且向上为正
             val maxX = ((screen.x - vw) / 2).coerceAtLeast(0)
+            val minY = TempScriptOverlay.barBottomInset(context, wm)
+            val maxY = (screen.y - vh).coerceAtLeast(minY)
             lp.x = (dragStartX + dx).coerceIn(-maxX, maxX)
-            lp.y = (dragStartY - dy).coerceIn(0, (screen.y - vh).coerceAtLeast(0))
+            lp.y = (dragStartY - dy).coerceIn(minY, maxY)
             try {
                 wm.updateViewLayout(this, lp)
             } catch (_: Exception) {
             }
         }
 
-        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    beginDragCandidate(ev)
-                    return false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (!dragging && exceededSlop(ev)) {
-                        dragging = true
-                        return true
-                    }
-                    return false
-                }
-            }
-            return false
-        }
+        /** 触摸全部由底栏统一接管，子按钮只保留点击回调与无障碍语义。 */
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -1774,18 +1835,43 @@ object TempScriptOverlay {
                     beginDragCandidate(event)
                     return true
                 }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // 多指触摸只保留拖动，不再触发按钮点击
+                    clearPressedVisual()
+                    return true
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!dragging && exceededSlop(event)) dragging = true
+                    if (!dragging && exceededSlop(event)) {
+                        dragging = true
+                        clearPressedVisual()
+                    }
                     if (dragging) applyDrag(event)
                     return true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (dragging) applyDrag(event)
+                MotionEvent.ACTION_UP -> {
+                    val wasDragging = dragging
+                    val target = pressTarget
+                    if (wasDragging) applyDrag(event)
                     dragging = false
+                    clearPressedVisual()
+                    if (!wasDragging && target != null && target.isEnabled &&
+                        isPointInsideView(target, event.rawX, event.rawY)
+                    ) {
+                        target.performClick()
+                    }
+                    if (wasDragging) TempScriptOverlay.saveBarPosition()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = dragging
+                    if (wasDragging) applyDrag(event)
+                    dragging = false
+                    clearPressedVisual()
+                    if (wasDragging) TempScriptOverlay.saveBarPosition()
                     return true
                 }
             }
-            return super.onTouchEvent(event)
+            return true
         }
 
         fun render() {
@@ -1857,14 +1943,8 @@ object TempScriptOverlay {
                 isClickable = true
                 isFocusable = true
                 contentDescription = text
+                // 按压反馈和点击判定均由底栏统一处理，避免拖动时被按钮单独消费
                 setOnClickListener { if (isEnabled) onClick() }
-                setOnTouchListener { v, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> v.alpha = 0.72f
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.alpha = 1f
-                    }
-                    false
-                }
             }
             view.isEnabled = enabled
             view.alpha = if (enabled) 1f else 0.38f
@@ -1889,14 +1969,8 @@ object TempScriptOverlay {
                     contentDescription = description
                     isClickable = true
                     isFocusable = true
+                    // 按压反馈和点击判定均由底栏统一处理，避免拖动时被按钮单独消费
                     setOnClickListener { if (isEnabled) onClick() }
-                    setOnTouchListener { v, event ->
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> v.alpha = 0.72f
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.alpha = 1f
-                        }
-                        false
-                    }
                 }
             } else {
                 label(fallbackText ?: "×", 14f, TS_CLOSE_TEXT, true).apply {
