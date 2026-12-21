@@ -63,6 +63,40 @@ class RecordingFlowTest {
         assertTrue(script.contains("duration: 40"))
     }
 
+    @Test fun snippetBuildPairsCoordinateAndImageClicksWithOneDisabled() {
+        val point = RecordedPoint(890, 1590)
+        val crop = RecordedCrop(800, 1500, 100, 100)
+        val region = RecordedCrop.around(point, 600, 900, 1600)
+        val step = RecordedOperation(
+            RecordedOperation.Kind.CLICK, listOf(point), 40,
+            image = "images/step_001.png", crop = crop, searchRegion = region
+        )
+
+        // 坐标录制保存为片段：坐标节点启用，找图节点禁用
+        val coordinate = RecordingFlow.build(900, 1600, listOf(step), RecordingMode.COORDINATE, dualActionNodes = true)
+        val coordinateNodes = coordinate.getJSONArray("nodes")
+        assertEquals(2, coordinateNodes.length())
+        assertEquals("click", coordinateNodes.getJSONObject(0).getString("type"))
+        assertTrue(coordinateNodes.getJSONObject(0).getBoolean("enabled"))
+        assertEquals("waitClick", coordinateNodes.getJSONObject(1).getString("type"))
+        assertFalse(coordinateNodes.getJSONObject(1).getBoolean("enabled"))
+        val coordinateScript = FlowCompiler.compile(coordinate)
+        assertTrue(coordinateScript.contains("click(890, 1590, 40)"))
+        assertFalse(coordinateScript.contains("__flowWaitClick(\"images/step_001.png\""))
+
+        // 图片录制保存为片段：找图节点启用，坐标节点禁用
+        val image = RecordingFlow.build(900, 1600, listOf(step), RecordingMode.IMAGE, dualActionNodes = true)
+        val imageNodes = image.getJSONArray("nodes")
+        assertEquals(2, imageNodes.length())
+        assertEquals("waitClick", imageNodes.getJSONObject(0).getString("type"))
+        assertTrue(imageNodes.getJSONObject(0).getBoolean("enabled"))
+        assertEquals("click", imageNodes.getJSONObject(1).getString("type"))
+        assertFalse(imageNodes.getJSONObject(1).getBoolean("enabled"))
+        val imageScript = FlowCompiler.compile(image)
+        assertTrue(imageScript.contains("__flowWaitClick(\"images/step_001.png\""))
+        assertFalse(imageScript.contains("click(890, 1590, 40)"))
+    }
+
     @Test fun straightSampledSwipeBecomesEditableSwipeNode() {
         val points = listOf(RecordedPoint(200, 300), RecordedPoint(202, 250), RecordedPoint(199, 200), RecordedPoint(200, 100))
         val flow = RecordingFlow.build(900, 1600, listOf(

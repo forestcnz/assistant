@@ -714,13 +714,15 @@ object TempScriptOverlay {
         val bar = TempScriptBar(context)
         val d = context.resources.displayMetrics.density
         val lpBar = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.START
+            // 控制面板改为自适应宽度的紧凑悬浮条：底部水平居中，可按住任意位置拖动
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            x = 0
             // 底栏避开导航栏与系统手势区，位置与运行横条的底边预留方式一致
             y = navBottomInset(context, wm) + (11 * d).toInt()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -1283,6 +1285,42 @@ object TempScriptOverlay {
         return if (id > 0) res.getDimensionPixelSize(id) else 0
     }
 
+    /** 真实屏幕尺寸：避免部分 ROM 上 displayMetrics 虚报导致悬浮条居中/拖动边界不准。 */
+    private fun realScreenSizePx(): Point? {
+        val wm = windowManager ?: return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            return Point(bounds.width(), bounds.height())
+        }
+        val point = Point()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealSize(point)
+        return point
+    }
+
+    /** 内容切换导致悬浮条尺寸变化后，把位置钳回屏幕内，避免拖到边缘后换状态被挤出屏幕。 */
+    private fun clampBarPosition() {
+        val wm = windowManager ?: return
+        val view = barView ?: return
+        val lp = barParams ?: return
+        val vw = view.width
+        val vh = view.height
+        if (vw <= 0 || vh <= 0) return
+        val screen = realScreenSizePx() ?: return
+        // Gravity.BOTTOM | CENTER_HORIZONTAL：x 以屏幕中线为零点，y 以屏幕底边为零点且向上为正
+        val maxX = ((screen.x - vw) / 2).coerceAtLeast(0)
+        val nx = lp.x.coerceIn(-maxX, maxX)
+        val ny = lp.y.coerceIn(0, (screen.y - vh).coerceAtLeast(0))
+        if (nx != lp.x || ny != lp.y) {
+            lp.x = nx
+            lp.y = ny
+            try {
+                wm.updateViewLayout(view, lp)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     // ==================== 全屏标记层（透明空心序号 + 顶部提示） ====================
 
     private class MarkerLayer(context: Context) : View(context) {
@@ -1305,6 +1343,14 @@ object TempScriptOverlay {
         private val hintText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             typeface = Typeface.DEFAULT_BOLD
+        }
+        // 顶部定点提示的白色描边，去掉黑色底后保证文字在任意页面上都清晰可见
+        private val hintStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = Typeface.DEFAULT_BOLD
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
         }
         private val rect = RectF()
         private val location = IntArray(2)
@@ -1609,17 +1655,34 @@ object TempScriptOverlay {
             hintText.textSize = 10f * scaledDensity
             val fm = hintText.fontMetrics
             val textWidth = hintText.measureText(message)
-            val padH = 11f * density
-            val padV = 6f * density
-            val height = (fm.bottom - fm.top) + padV * 2f
-            val width = textWidth + padH * 2f
-            val cx = width / 2f
+            // 按标记层实际宽度居中，修复此前按文字宽度计算导致整体贴左的问题
+            val viewWidth = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            val centerX = viewWidth / 2f
+            val left = centerX - textWidth / 2f
             val top = TempScriptOverlay.topInsetPx + 10f * density
-            rect.set(cx - width / 2f, top, cx + width / 2f, top + height)
-            fillPaint.color = 0xEE223047.toInt()
-            canvas.drawRoundRect(rect, height / 2f, height / 2f, fillPaint)
-            val baseline = top + padV - fm.top
-            canvas.drawText(message, cx, baseline, hintText)
+            if (toast != null) {
+                // 临时提示保留深色胶囊，但同样居中显示
+                val padH = 11f * density
+                val padV = 6f * density
+                val height = (fm.bottom - fm.top) + padV * 2f
+                val pillWidth = textWidth + padH * 2f
+                val pillLeft = centerX - pillWidth / 2f
+                rect.set(pillLeft, top, pillLeft + pillWidth, top + height)
+                fillPaint.color = 0xEE223047.toInt()
+                canvas.drawRoundRect(rect, height / 2f, height / 2f, fillPaint)
+                hintText.color = Color.WHITE
+                val baseline = top + padV - fm.top
+                canvas.drawText(message, left, baseline, hintText)
+            } else {
+                // 空态定点提示：居中显示纯文字，不要黑色底色
+                val baseline = top - fm.top
+                hintStroke.textSize = 10f * scaledDensity
+                hintStroke.strokeWidth = 2.6f * density
+                hintStroke.color = tsAlphaColor(Color.WHITE, 0.95f)
+                hintText.color = AppPalette.ON_SURFACE
+                canvas.drawText(message, left, baseline, hintStroke)
+                canvas.drawText(message, left, baseline, hintText)
+            }
         }
     }
 
@@ -1629,19 +1692,100 @@ object TempScriptOverlay {
         private val d = resources.displayMetrics.density
         private fun dp(v: Int) = (v * d).toInt()
         private val card: LinearLayout
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var dragDownX = 0f
+        private var dragDownY = 0f
+        private var dragStartX = 0
+        private var dragStartY = 0
+        private var dragging = false
 
         init {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), 0, dp(10), 0)
+            // 留少量外圈给卡片阴影，窗口宽度改为 WRAP_CONTENT 后整体更紧凑
+            setPadding(dp(5), dp(4), dp(5), dp(4))
             background = null
             card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(11), dp(10), dp(11), dp(10))
-                background = tsRounded(AppPalette.SURFACE, 19f, d, 1f, TS_CARD_STROKE)
+                setPadding(dp(9), dp(6), dp(9), dp(6))
+                background = tsRounded(AppPalette.SURFACE, 17f, d, 1f, TS_CARD_STROKE)
                 elevation = 12f * d
                 clipToOutline = true
             }
-            addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(card, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+
+        /** 记录拖动起点：按住面板任意位置（包括按钮）都先按点击处理，移动超过阈值才转为拖动。 */
+        private fun beginDragCandidate(event: MotionEvent) {
+            dragDownX = event.rawX
+            dragDownY = event.rawY
+            val lp = TempScriptOverlay.barParams
+            dragStartX = lp?.x ?: 0
+            dragStartY = lp?.y ?: 0
+            dragging = false
+        }
+
+        private fun exceededSlop(event: MotionEvent): Boolean {
+            val dx = event.rawX - dragDownX
+            val dy = event.rawY - dragDownY
+            return dx * dx + dy * dy > touchSlop * touchSlop
+        }
+
+        /** 拖动面板：直接修改底栏窗口参数并同步位置，松手即停在当前位置。 */
+        private fun applyDrag(event: MotionEvent) {
+            val wm = TempScriptOverlay.windowManager ?: return
+            val lp = TempScriptOverlay.barParams ?: return
+            val screen = TempScriptOverlay.realScreenSizePx() ?: return
+            val vw = width.takeIf { it > 0 } ?: measuredWidth
+            val vh = height.takeIf { it > 0 } ?: measuredHeight
+            if (vw <= 0 || vh <= 0) return
+            val dx = (event.rawX - dragDownX).toInt()
+            val dy = (event.rawY - dragDownY).toInt()
+            // Gravity.BOTTOM | CENTER_HORIZONTAL 下：x 相对屏幕中线，y 相对屏幕底边且向上为正
+            val maxX = ((screen.x - vw) / 2).coerceAtLeast(0)
+            lp.x = (dragStartX + dx).coerceIn(-maxX, maxX)
+            lp.y = (dragStartY - dy).coerceIn(0, (screen.y - vh).coerceAtLeast(0))
+            try {
+                wm.updateViewLayout(this, lp)
+            } catch (_: Exception) {
+            }
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    beginDragCandidate(ev)
+                    return false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging && exceededSlop(ev)) {
+                        dragging = true
+                        return true
+                    }
+                    return false
+                }
+            }
+            return false
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    beginDragCandidate(event)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging && exceededSlop(event)) dragging = true
+                    if (dragging) applyDrag(event)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) applyDrag(event)
+                    dragging = false
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
         }
 
         fun render() {
@@ -1652,6 +1796,8 @@ object TempScriptOverlay {
                 TempScriptOverlay.State.DONE -> renderDone()
                 else -> Unit
             }
+            // 状态切换后宽度可能变化，布局完成后重新钳位，保证面板始终完整可见
+            post { TempScriptOverlay.clampBarPosition() }
         }
 
         private fun label(text: CharSequence, sp: Float, color: Int, bold: Boolean = true): TextView =
@@ -1769,22 +1915,14 @@ object TempScriptOverlay {
 
         private fun renderPick() {
             val n = TempScriptOverlay.points.size
-            // 精简单行：点数 + 撤销/清空/退出图标 + 执行；不再常驻间隔和执行方式胶囊
+            // 精简紧凑单行：不再显示任何状态文案，只保留撤销/清空/退出图标与执行
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val status = label(
-                if (n == 0) "点击屏幕添加坐标" else statusText("已取 ", n, " 个点"),
-                12.5f, AppPalette.ON_SURFACE, true
-            ).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            row.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(
                 iconButton(R.drawable.ic_temp_undo, null, "撤销最后一点", n > 0) { TempScriptOverlay.handleUndo() },
-                LinearLayout.LayoutParams(dp(28), dp(28)).apply { leftMargin = dp(4) }
+                LinearLayout.LayoutParams(dp(28), dp(28))
             )
             row.addView(
                 iconButton(R.drawable.ic_temp_trash, null, "清空全部坐标", n > 0) { TempScriptOverlay.handleClear() },
@@ -1798,17 +1936,17 @@ object TempScriptOverlay {
                 barButton("▶ 执行", AppPalette.PRIMARY, AppPalette.ON_PRIMARY, n > 0) {
                     TempScriptOverlay.handleRun()
                 },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply { leftMargin = dp(5) }
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { leftMargin = dp(5) }
             )
             card.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ))
         }
 
         private fun renderRunning() {
             val n = TempScriptOverlay.points.size
             val active = TempScriptOverlay.activeIndex.coerceAtLeast(0)
-            // 与定点底栏保持同一位置、同一高度：单行显示轮次、进度与停止
+            // 与定点底栏保持同一紧凑形态：单行显示轮次、进度与停止
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1823,24 +1961,26 @@ object TempScriptOverlay {
                     LinearLayout.LayoutParams.WRAP_CONTENT, dp(21)
                 ).apply { rightMargin = dp(5) })
             }
-            val status = label(statusText("执行中 ", active + 1, " / $n"), 12.5f, AppPalette.ON_SURFACE, true).apply {
+            val status = label(statusText("执行中 ", active + 1, " / $n"), 11.5f, AppPalette.ON_SURFACE, true).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            row.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(status, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(5) })
             val stop = barButton("■ 停止", AppPalette.ERROR, AppPalette.ON_ERROR, true) {
                 TempScriptOverlay.handleStop()
             }
-            row.addView(stop, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)))
+            row.addView(stop, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)))
             card.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ))
         }
 
         private fun renderDone() {
             val n = TempScriptOverlay.points.size
             val secs = String.format(Locale.US, "%.1f", (maxOf(0, (n - 1) * TempScriptOverlay.intervalMs) / 1000.0))
-            // 完成态同样单行：点数与用时 + 退出图标 + 再执行
+            // 完成态同样紧凑单行：点数与用时 + 退出图标 + 再执行
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1850,23 +1990,25 @@ object TempScriptOverlay {
                 background = tsRounded(AppPalette.SECONDARY_CONTAINER, 10f, d)
             }
             row.addView(okIcon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(5) })
-            val status = label("已完成 $n 个点 · $secs 秒", 12.5f, AppPalette.ON_SURFACE, true).apply {
+            val status = label("已完成 $n 个点 · $secs 秒", 11.5f, AppPalette.ON_SURFACE, true).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            row.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(status, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
             row.addView(
                 iconButton(null, "×", "退出临时脚本", true) { TempScriptOverlay.handleExitClick() },
-                LinearLayout.LayoutParams(dp(28), dp(28)).apply { leftMargin = dp(4) }
+                LinearLayout.LayoutParams(dp(28), dp(28)).apply { leftMargin = dp(5) }
             )
             val again = barButton("▶ 再执行", AppPalette.PRIMARY, AppPalette.ON_PRIMARY, true) {
                 TempScriptOverlay.handleRunAgain()
             }.apply { contentDescription = "再执行一次" }
-            row.addView(again, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+            row.addView(again, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply {
                 leftMargin = dp(5)
             })
             card.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ))
         }
     }

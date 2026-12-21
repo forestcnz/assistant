@@ -17,7 +17,10 @@ object RecordingFlow {
         mode: RecordingMode = RecordingMode.COORDINATE,
         searchRegionWidth: Int = DEFAULT_SEARCH_REGION_SIZE,
         searchRegionHeight: Int = DEFAULT_SEARCH_REGION_SIZE,
-        trailingDelayMs: Long = 0
+        trailingDelayMs: Long = 0,
+        // 保存为代码片段时为每次点击/长按同时生成「坐标点击」与「找图点击」两个节点：
+        // 当前录制方式对应的节点启用，另一个禁用，方便在流程编辑器里直接切换而不重复点击。
+        dualActionNodes: Boolean = false
     ): JSONObject {
         val nodes = JSONArray()
         steps.forEachIndexed { index, step ->
@@ -31,15 +34,22 @@ object RecordingFlow {
                 RecordedOperation.Kind.CLICK, RecordedOperation.Kind.LONG_PRESS -> {
                     val title = if (step.kind == RecordedOperation.Kind.LONG_PRESS) "长按" else "点击"
                     val duration = step.durationMs.coerceIn(1, 60_000)
+                    val hasImage = step.image != null && step.crop != null
                     // 图片模式只在点击/长按时通过找图定位；记录坐标时仍按坐标执行。
-                    if (mode == RecordingMode.IMAGE && step.image != null && step.crop != null) {
-                        val crop = step.crop
+                    val preferImage = mode == RecordingMode.IMAGE && hasImage
+                    fun clickProps(): JSONObject = JSONObject()
+                        .put("x", point.x)
+                        .put("y", point.y)
+                        .put("duration", duration)
+                        .put("failure", "skip")
+                    fun waitClickProps(): JSONObject {
+                        val crop = step.crop!!
                         val region = step.searchRegion ?: pageRegion(
                             point, width, height, searchRegionWidth, searchRegionHeight
                         )
                         val offsetX = (point.x - crop.left - crop.width / 2).coerceIn(-2000, 2000)
                         val offsetY = (point.y - crop.top - crop.height / 2).coerceIn(-2000, 2000)
-                        val props = JSONObject()
+                        return JSONObject()
                             .put("asset", step.image)
                             .put("threshold", 0.9)
                             .put("region", regionText(region))
@@ -56,14 +66,20 @@ object RecordingFlow {
                             .put("duration", duration)
                             .put("onMiss", "skip")
                             .put("failure", "skip")
-                        nodes.put(node("record_${number}_action", "waitClick", title, props))
+                    }
+                    if (dualActionNodes && hasImage) {
+                        // 保存为片段时成对生成：主节点保持启用，备用节点置为禁用。
+                        if (preferImage) {
+                            nodes.put(node("record_${number}_action", "waitClick", title, waitClickProps(), enabled = true))
+                            nodes.put(node("record_${number}_action_alt", "click", title, clickProps(), enabled = false))
+                        } else {
+                            nodes.put(node("record_${number}_action", "click", title, clickProps(), enabled = true))
+                            nodes.put(node("record_${number}_action_alt", "waitClick", title, waitClickProps(), enabled = false))
+                        }
+                    } else if (preferImage) {
+                        nodes.put(node("record_${number}_action", "waitClick", title, waitClickProps()))
                     } else {
-                        val props = JSONObject()
-                            .put("x", point.x)
-                            .put("y", point.y)
-                            .put("duration", duration)
-                            .put("failure", "skip")
-                        nodes.put(node("record_${number}_action", "click", title, props))
+                        nodes.put(node("record_${number}_action", "click", title, clickProps()))
                     }
                 }
                 RecordedOperation.Kind.SWIPE -> {
@@ -102,12 +118,18 @@ object RecordingFlow {
             .put("nodes", nodes)
     }
 
-    private fun node(id: String, type: String, title: String, props: JSONObject): JSONObject =
+    private fun node(
+        id: String,
+        type: String,
+        title: String,
+        props: JSONObject,
+        enabled: Boolean = true
+    ): JSONObject =
         JSONObject()
             .put("id", id)
             .put("type", type)
             .put("title", title)
-            .put("enabled", true)
+            .put("enabled", enabled)
             .put("props", props)
 
     /** 触摸采样会包含大量历史点，近似直线的滑动仍转成更易编辑的 swipe 节点。 */

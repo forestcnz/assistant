@@ -69,14 +69,20 @@ object FlowSnippets {
     }
 
     /** 从待确认录制的任务目录生成片段，录制流程本身就是唯一数据源。 */
-    fun createFromTask(context: Context, name: String, taskName: String, description: String = ""): Info =
+    fun createFromTask(
+        context: Context,
+        name: String,
+        taskName: String,
+        description: String = "",
+        snippetFlow: JSONObject? = null
+    ): Info =
         synchronized(TaskManager) {
             val title = checkedName(context, name)
             require(description.length <= 1000) { "代码片段说明不能超过 1000 个字符" }
             val taskDir = TaskManager.checkedTaskDir(context, taskName)
             val flowFile = File(taskDir, "flow.json")
             check(flowFile.isFile) { "录制流程尚未生成，请重试" }
-            val document = FlowTemplateContent.parse(flowFile.readText())
+            val document = FlowTemplateContent.parse((snippetFlow ?: JSONObject(flowFile.readText())).toString())
             val id = UUID.randomUUID().toString()
             val temporary = File(root(context), ".create-$id")
             try {

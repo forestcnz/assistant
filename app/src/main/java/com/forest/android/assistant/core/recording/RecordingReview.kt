@@ -61,9 +61,11 @@ object RecordingReview {
         synchronized(TaskManager) {
             val app = context.applicationContext
             val target = checkedName(rawName)
-            directory(app, original)
+            val pendingDir = directory(app, original)
             TaskManager.requireTasksIdle()
-            val info = FlowSnippets.createFromTask(app, target, original, description)
+            // 片段为每次点击/长按同时保留「坐标点击」与「找图点击」，备用节点禁用，避免重复点击。
+            val snippetFlow = runCatching { RecordingTask.buildSnippetFlow(pendingDir) }.getOrNull()
+            val info = FlowSnippets.createFromTask(app, target, original, description, snippetFlow)
             try {
                 discard(app, original)
             } catch (error: Exception) {

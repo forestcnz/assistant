@@ -158,6 +158,16 @@ class RecordingTask(
             val steps: List<RecordedOperation>
         )
 
+        /** 保存为代码片段时用录制快照重建流程：每次点击额外带一个禁用的备用操作节点。 */
+        internal fun buildSnippetFlow(directory: File): JSONObject? {
+            val snapshot = parseRecording(File(directory, "recording.json")) ?: return null
+            return RecordingFlow.build(
+                snapshot.width, snapshot.height, snapshot.steps, snapshot.mode,
+                snapshot.searchRegionWidth, snapshot.searchRegionHeight, snapshot.trailingDelayMs,
+                dualActionNodes = true
+            )
+        }
+
         internal fun recoverOne(dir: File) {
             val snapshotFile = File(dir, "recording.json")
             if (!snapshotFile.isFile) return
