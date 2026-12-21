@@ -61,14 +61,19 @@ jobs:
             sleep $((attempt * 10))
           done
 
-          tags=$(git -c "$auth" ls-remote --tags "$remote" | awk '{print $2}')
-          for ref in $tags; do
-            for attempt in 1 2 3; do
-              if git -c "$auth" push "$remote" ":${ref}"; then
-                break
-              fi
-              if [[ "$attempt" == 3 ]]; then exit 1; fi
-              sleep $((attempt * 10))
-            done
+          # CNB 的 Git hook 禁止删除关联 Release 的 tag，改用 OpenAPI 删除标签。
+          api="https://api.cnb.cool/${CNB_REPOSITORY}"
+          tags_json=$(curl -fsS \
+            -H "Accept: application/vnd.cnb.api+json" \
+            -H "Authorization: Bearer $CNB_TOKEN" \
+            "$api/-/git/tags?page=1&page_size=100")
+          tags=$(jq -r '.[].name' <<< "$tags_json")
+          for tag in $tags; do
+            encoded=$(jq -rn --arg value "$tag" '$value | @uri')
+            curl -fsS -X DELETE \
+              -H "Accept: application/vnd.cnb.api+json" \
+              -H "Authorization: Bearer $CNB_TOKEN" \
+              "$api/-/git/tags/$encoded"
+            echo "Deleted CNB tag: $tag"
           done
           echo "Cleared CNB main code and deleted tags: ${tags:-none}"
