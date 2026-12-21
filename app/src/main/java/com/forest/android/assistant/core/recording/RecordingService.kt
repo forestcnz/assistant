@@ -22,6 +22,7 @@ import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.floaty.ConsoleOverlay
 import com.forest.android.assistant.core.floaty.FloatyManager
 import com.forest.android.assistant.core.floaty.PickerOverlay
+import com.forest.android.assistant.core.floaty.TempScriptOverlay
 import com.forest.android.assistant.core.gesture.GestureClient
 import com.forest.android.assistant.core.image.ScreenCapture
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +62,7 @@ class RecordingService : Service() {
             active = true
             startNotification()
             check(!ScriptRunner.state.value.running) { "请先停止正在运行的任务" }
+            check(!TempScriptOverlay.isActive()) { "请先退出临时脚本" }
             check(GestureClient.available()) { "请先开启无障碍服务" }
             task = RecordingTask(this, requireNotNull(intent?.getStringExtra("name")),
                 intent.getIntExtra("cropWidth", 100), intent.getIntExtra("cropHeight", 100),

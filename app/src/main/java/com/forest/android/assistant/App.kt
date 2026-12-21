@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import com.forest.android.assistant.core.editor.ApiDocs
 import com.forest.android.assistant.core.floaty.ConsoleOverlay
 import com.forest.android.assistant.core.floaty.FloatyManager
+import com.forest.android.assistant.core.floaty.TempScriptOverlay
 import com.forest.android.assistant.core.gesture.AccessibilityGuard
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.image.ImageApi
@@ -40,6 +41,8 @@ class App : Application() {
             override fun onConfigurationChanged(newConfig: Configuration) {
                 FloatyManager.onScreenSizeChanged(this@App)
                 ConsoleOverlay.onScreenSizeChanged(this@App)
+                // 临时脚本坐标按物理像素保存，旋转/分辨率变化后清空并退出，提示重新定点
+                TempScriptOverlay.onScreenSizeChanged(this@App)
             }
 
             override fun onLowMemory() {

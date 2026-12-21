@@ -303,6 +303,11 @@ object ScriptRunner {
             addLog('W', "正在录制操作，请完成录制后再运行任务: ${queue.first()}")
             return false
         }
+        // 临时脚本正在使用悬浮层并注入点击，避免同时运行普通任务造成手势与悬浮窗冲突
+        if (com.forest.android.assistant.core.floaty.TempScriptOverlay.isActive()) {
+            addLog('W', "临时脚本正在使用中，请先退出后再运行任务: ${queue.first()}")
+            return false
+        }
         if (_state.value.running) {
             addLog('W', "已有任务在运行，跳过: ${queue.first()}")
             return false

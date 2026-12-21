@@ -22,6 +22,7 @@ import android.widget.TextView
 import com.forest.android.assistant.ui.AppToast as Toast
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.floaty.FloatyManager
+import com.forest.android.assistant.core.floaty.TempScriptOverlay
 import com.forest.android.assistant.core.floaty.overlayWindowType
 import com.forest.android.assistant.core.gesture.GestureClient
 import com.forest.android.assistant.core.image.ScreenCapture
@@ -48,6 +49,10 @@ object RecordingSetupOverlay {
     private var windowManager: WindowManager? = null
 
     fun show(context: Context) {
+        if (TempScriptOverlay.isActive()) {
+            Toast.makeText(context.applicationContext, "请先退出临时脚本", Toast.LENGTH_LONG).show()
+            return
+        }
         if (!FloatyManager.hasOverlayPermission(context)) {
             Toast.makeText(context, "请先允许显示悬浮窗", Toast.LENGTH_LONG).show()
             context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -316,6 +321,10 @@ object RecordingSetupOverlay {
      */
     fun startPure(context: Context) {
         val app = context.applicationContext
+        if (TempScriptOverlay.isActive()) {
+            Toast.makeText(app, "请先退出临时脚本", Toast.LENGTH_LONG).show()
+            return
+        }
         if (RecordingService.active) {
             Toast.makeText(app, "已有录制正在进行", Toast.LENGTH_LONG).show()
             return

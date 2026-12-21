@@ -242,6 +242,15 @@ object FloatyManager {
         return panelView != null
     }
 
+    /** 取消临时脚本设置后直接回到「快捷工具」页，避免重新从任务列表点进去。 */
+    fun showToolsPanel(context: Context): Boolean {
+        if (!hasOverlayPermission(context)) return false
+        val wm = windowManager ?: return false
+        if (panelView != null) return true
+        toggleTaskPanel(context.applicationContext, wm, openTools = true)
+        return panelView != null
+    }
+
     /**
      * 屏幕尺寸/方向变化（旋转、分屏、分辨率切换）后调用：
      * 按新的屏幕边界把悬浮球收回屏内并保存；面板位置依赖悬浮球，直接收起避免错位。
@@ -1030,7 +1039,8 @@ object FloatyManager {
      */
     private fun toggleTaskPanel(
         context: Context,
-        wm: WindowManager
+        wm: WindowManager,
+        openTools: Boolean = false
     ) {
         if (panelView != null) {
             hideTaskPanel()
@@ -1363,6 +1373,71 @@ object FloatyManager {
         val toolsArea = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
+        // —— 临时脚本：在悬浮面板内完成定点与循环点击，不写入任务列表、不生成脚本文件 ——
+        val tempScriptCard = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * d).toInt(), (10 * d).toInt(), (9 * d).toInt(), (10 * d).toInt())
+            background = panelTouchBackground(
+                roundedBackground(AppPalette.PRIMARY_CONTAINER, 14 * d, d, 0xFFC9DBEC.toInt())
+            )
+            isClickable = true
+            isFocusable = true
+            contentDescription = "打开临时脚本"
+            setOnClickListener {
+                // showCreate 内部负责收起面板/悬浮球；校验失败时保持当前面板不变
+                TempScriptOverlay.showCreate(context)
+            }
+        }
+        tempScriptCard.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_temp_script)
+            setColorFilter(AppPalette.ON_PRIMARY)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = roundedBackground(AppPalette.PRIMARY, 11 * d, 0f, 0)
+            val pad = (8 * d).toInt()
+            setPadding(pad, pad, pad, pad)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams((38 * d).toInt(), (38 * d).toInt()).apply {
+            marginEnd = (9 * d).toInt()
+        })
+        val tempScriptCopy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val tempTitleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        tempTitleRow.addView(textView(context, "临时脚本", 13f, COLOR_TEXT).apply {
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        tempTitleRow.addView(textView(context, "新", 8.5f, AppPalette.ON_SAND_CONTAINER).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBackground(AppPalette.SAND_CONTAINER, 5 * d, 0f, 0)
+            setPadding((5 * d).toInt(), (1 * d).toInt(), (5 * d).toInt(), (1 * d).toInt())
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = (5 * d).toInt() })
+        tempScriptCopy.addView(tempTitleRow)
+        tempScriptCopy.addView(textView(context, "在屏幕上点选坐标，按 1、2、3… 循环执行", 10f, COLOR_TEXT_DIM).apply {
+            setPadding(0, (2 * d).toInt(), 0, 0)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        tempScriptCard.addView(tempScriptCopy, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        ))
+        tempScriptCard.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_arrow)
+            setColorFilter(COLOR_PRIMARY)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams((15 * d).toInt(), (15 * d).toInt()).apply {
+            marginStart = (4 * d).toInt()
+        })
+        toolsArea.addView(tempScriptCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            setMargins((12 * d).toInt(), (8 * d).toInt(), (12 * d).toInt(), (2 * d).toInt())
+        })
         toolsArea.addView(textView(context, "选择工具", 12f, COLOR_TEXT_DIM).apply {
             typeface = Typeface.DEFAULT_BOLD
             setPadding((12 * d).toInt(), (8 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
@@ -1410,7 +1485,7 @@ object FloatyManager {
         toolsArea.addView(tools)
         // 日志作为第七个入口单独放在运行调试分区。
         // 当前工具页按要求移除运行调试分区和悬浮日志入口。
-        toolsArea.addView(textView(context, "取色、截图和带画面的录制需要截屏能力；纯坐标录制不需要截屏授权。", 10f, COLOR_TEXT_DIM).apply {
+        toolsArea.addView(textView(context, "临时脚本仅本次有效，退出后不保存；取色、截图和带画面的录制需要截屏能力。", 10f, COLOR_TEXT_DIM).apply {
             setPadding(contentInset, (4*d).toInt(), contentInset, (10*d).toInt())
         })
 
@@ -1562,6 +1637,8 @@ object FloatyManager {
             windowManager = wm
             // 面板展开期间隐藏悬浮球（避免遮挡居中的面板，收起面板时自动恢复）
             hideCapsuleForPanel()
+            // 取消临时脚本设置后直接切到快捷工具页；callOnClick 不依赖窗口已挂载
+            if (openTools) toolsEntry.callOnClick()
             // —— 头部拖动：按住标题栏可整体移动面板（✕ 按钮点击不受影响，列表滚动也不冲突） ——
             var hdDownX = 0f
             var hdDownY = 0f
