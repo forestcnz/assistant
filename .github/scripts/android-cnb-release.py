@@ -76,7 +76,7 @@ class CnbClient:
         except json.JSONDecodeError as error:
             raise CnbError(f"CNB API {method} {path} returned invalid JSON: {error}") from error
 
-    def ensure_release(self, tag, github_release, commit, make_latest):
+    def ensure_release(self, tag, github_release, target_commitish, make_latest):
         encoded_tag = urllib.parse.quote(tag, safe="")
         existing = self.request("GET", f"/-/releases/tags/{encoded_tag}", allow_404=True)
         fields = {
@@ -91,8 +91,8 @@ class CnbClient:
         payload = dict(fields)
         payload.update({
             "tag_name": tag,
-            "target_commitish": commit or github_release.get("targetCommitish")
-            or github_release.get("target_commitish") or "",
+            # 只同步制品：新标签由 CNB 基于已有分支自动创建，不推送源码提交。
+            "target_commitish": target_commitish,
             "draft": False,
         })
         return self.request("POST", "/-/releases", payload)
@@ -208,7 +208,8 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Sync GitHub release assets to CNB")
     parser.add_argument("--github-release", required=True, help="gh release view JSON file")
     parser.add_argument("--assets-dir", required=True, help="Directory containing release assets")
-    parser.add_argument("--commit", default="", help="Commit SHA for the release tag")
+    parser.add_argument("--target-commitish", default="main",
+                        help="Existing CNB branch used when creating a missing release tag")
     parser.add_argument("--overwrite-existing", action="store_true")
     parser.add_argument("--prune-assets", action="store_true")
     parser.add_argument("--make-latest", action="store_true")
@@ -242,7 +243,7 @@ def main():
 
     client = CnbClient(args.api_base, args.repository, token)
     release = invoke_retry(
-        lambda: client.ensure_release(tag, github_release, args.commit, args.make_latest),
+        lambda: client.ensure_release(tag, github_release, args.target_commitish, args.make_latest),
         "Ensuring CNB release")
     release_id = release.get("id") if isinstance(release, dict) else None
     if not release_id:

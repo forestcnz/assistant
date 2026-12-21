@@ -19,11 +19,8 @@ jobs:
   sync-release-to-cnb:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out release tag
+      - name: Check out workflow scripts
         uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.tag }}
-          fetch-depth: 0
 
       - name: Check CNB token
         if: env.HAS_CNB != 'true'
@@ -47,28 +44,8 @@ jobs:
           gh release view "$tag" --json tagName,name,body,targetCommitish,isPrerelease,assets > "$release_json"
           gh release download "$tag" --dir "$assets_dir" --clobber
 
-          sha=$(git rev-parse HEAD)
-          # CNB 的 Release 需要仓库里已有对应 tag；仓库为空时先初始化 main 分支。
-          basic=$(printf 'cnb:%s' "$CNB_TOKEN" | base64 -w0)
-          echo "::add-mask::$basic"
-          auth="http.https://cnb.cool/.extraHeader=Authorization: Basic $basic"
-          remote="https://cnb.cool/${CNB_REPOSITORY}.git"
-          retry() {
-            for attempt in 1 2 3; do
-              "$@" && return 0
-              echo "Attempt $attempt failed, retrying in $((attempt * 10)) s..."
-              sleep $((attempt * 10))
-            done
-            echo "::error::Failed after 3 attempts: $*"
-            return 1
-          }
-          heads=$(git -c "$auth" ls-remote "$remote" 'refs/heads/*' 2>/dev/null || true)
-          if [[ -z "$heads" ]]; then
-            retry git -c "$auth" push "$remote" "${sha}:refs/heads/main"
-          fi
-          retry git -c "$auth" push --force "$remote" "${sha}:refs/tags/${tag}"
-
-          args=(--github-release "$release_json" --assets-dir "$assets_dir" --commit "$sha" --overwrite-existing --prune-assets)
+          # 只通过 CNB API 同步 Release 制品，不向 CNB 推送源码分支或 Git 标签。
+          args=(--github-release "$release_json" --assets-dir "$assets_dir" --target-commitish main --overwrite-existing --prune-assets)
           latest_tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>/dev/null || true)
           if [[ "$latest_tag" == "$tag" ]]; then
             args+=(--make-latest)
