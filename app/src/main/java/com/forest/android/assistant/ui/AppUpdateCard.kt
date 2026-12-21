@@ -52,7 +52,7 @@ internal fun AppUpdatePage(
         state.notice != null -> state.notice
         phase == DownloadPhase.STARTING -> "正在准备下载…"
         downloading && state.incremental -> "正在下载增量包 ${(progress * 100).toInt()}%"
-        downloading -> "正在从 GitHub 下载 ${(progress * 100).toInt()}%"
+        downloading -> "正在下载 ${(progress * 100).toInt()}%"
         phase == DownloadPhase.ASSEMBLING -> "正在合成安装包…"
         phase == DownloadPhase.VERIFYING -> "正在校验安装包…"
         phase == DownloadPhase.READY -> "下载完成，可以安装。"

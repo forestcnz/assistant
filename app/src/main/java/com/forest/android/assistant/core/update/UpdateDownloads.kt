@@ -29,6 +29,8 @@ internal data class UpdateDownload(
 ) {
     val sizeBytes get() = patch?.sizeBytes ?: manifest.sizeBytes
     val url get() = patch?.url ?: manifest.apkUrl
+    // 完整包或增量包的下载源，CNB 地址由已校验的 GitHub 地址推导。
+    val urls get() = listOfNotNull(url, mirrorUpdateUrl(url)).distinct()
     val payloadName get() = if (patch == null) fileName else "$fileName.hdiff"
     val partialName get() = "$payloadName.download"
     val workName get() = "app-update-$fileName"

@@ -63,6 +63,78 @@ class UpdateTransferTest {
         assertEquals("12345678", target.readText())
     }
 
+    @Test
+    fun downloadsFromMirrorWhenPrimarySourceIsUnavailable() {
+        val update = mirroredDownload("cnb.apk")
+        assertEquals(
+            listOf(update.manifest.apkUrl, "$CNB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk"),
+            update.urls,
+        )
+        UpdateTransfer(folder.root, update, reservedSpace = 0, openConnection = { uri ->
+            val url = uri.toURL()
+            connection(url) { request ->
+                val probe = request.getRequestProperty("Range") == "bytes=0-0"
+                when {
+                    url.host == "github.com" -> FakeResponse(503)
+                    url.host == "cnb.cool" && probe -> FakeResponse(206)
+                    url.host == "cnb.cool" -> FakeResponse(302, headers = mapOf("Location" to "https://asset.cnb.cool/update.apk"))
+                    url.host == "asset.cnb.cool" && probe -> FakeResponse(206)
+                    url.host == "asset.cnb.cool" -> FakeResponse(200, "abcdefgh")
+                    else -> FakeResponse(500)
+                }
+            }
+        }).run {}
+        assertEquals("abcdefgh", file(update).readText())
+    }
+
+    @Test
+    fun fallsBackToPrimarySourceWhenMirrorDownloadFails() {
+        val update = mirroredDownload("fallback.apk")
+        UpdateTransfer(folder.root, update, reservedSpace = 0, openConnection = { uri ->
+            val url = uri.toURL()
+            connection(url) { request ->
+                val probe = request.getRequestProperty("Range") == "bytes=0-0"
+                when {
+                    url.host == "github.com" && probe -> FakeResponse(503)
+                    url.host == "github.com" -> FakeResponse(200, "12345678")
+                    url.host == "cnb.cool" && probe -> FakeResponse(206)
+                    url.host == "cnb.cool" -> FakeResponse(302, headers = mapOf("Location" to "https://asset.cnb.cool/update.apk"))
+                    url.host == "asset.cnb.cool" -> FakeResponse(500)
+                    else -> FakeResponse(500)
+                }
+            }
+        }).run {}
+        assertEquals("12345678", file(update).readText())
+    }
+
+    private fun mirroredDownload(name: String) = UpdateDownload(name, UpdateManifest(
+        versionCode = 8, versionName = "0.1.7", minSdk = 29, sizeBytes = 8,
+        sha256 = "a".repeat(64),
+        apkUrl = "$GITHUB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk",
+    ))
+
+    private fun file(download: UpdateDownload) = File(folder.root, download.payloadName)
+
+    private data class FakeResponse(val status: Int, val body: String = "", val headers: Map<String, String> = emptyMap())
+
+    private fun connection(url: URL, decide: (HttpsURLConnection) -> FakeResponse): HttpsURLConnection {
+        var response = FakeResponse(500)
+        return object : HttpsURLConnection(url) {
+            override fun getResponseCode(): Int {
+                response = decide(this)
+                return response.status
+            }
+            override fun getHeaderField(name: String?) = response.headers[name]
+            override fun getInputStream() = ByteArrayInputStream(response.body.toByteArray())
+            override fun getCipherSuite() = ""
+            override fun getLocalCertificates(): Array<Certificate>? = null
+            override fun getServerCertificates(): Array<Certificate>? = null
+            override fun usingProxy() = false
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+        }
+    }
+
     private fun seedPartial() {
         partial.writeText("abcd")
         File(folder.root, "${download.partialName}.etag").writeText(etag)

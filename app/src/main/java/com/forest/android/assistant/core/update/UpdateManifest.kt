@@ -7,7 +7,12 @@ private val versionPattern = Regex("[0-9]+\\.[0-9]+\\.[0-9]+")
 private val sha256Pattern = Regex("[0-9a-f]{64}")
 
 internal const val GITHUB_RELEASES = "https://github.com/forestcnz/assistant/releases"
+internal const val CNB_RELEASES = "https://cnb.cool/forestcnz/assistant/-/releases"
 private const val PATCH_FORMAT = "hdiff-sd-zstd-v1"
+
+// 由已校验的 GitHub Release 下载地址推导 CNB 镜像地址，非本仓库地址不返回镜像。
+internal fun mirrorUpdateUrl(url: String): String? =
+    if (url.startsWith("$GITHUB_RELEASES/")) CNB_RELEASES + url.removePrefix(GITHUB_RELEASES) else null
 
 internal data class UpdatePatch(
     val fromVersionCode: Long,

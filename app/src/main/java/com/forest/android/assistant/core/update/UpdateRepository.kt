@@ -6,11 +6,42 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URI
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
+
+private val manifestUrls = listOf(
+    "$GITHUB_RELEASES/latest/download/update.json",
+    "$CNB_RELEASES/latest/download/update.json",
+)
 
 internal class UpdateRepository {
     suspend fun check(): UpdateManifest = withContext(Dispatchers.IO) {
-        UpdateManifest.parse(readJson("$GITHUB_RELEASES/latest/download/update.json"))
+        // GitHub 与 CNB 清单并行请求，先成功解析的源胜出，避免较慢或不可达的源拖住检查。
+        val executor = Executors.newFixedThreadPool(manifestUrls.size) { runnable ->
+            Thread(runnable, "update-manifest").apply { isDaemon = true }
+        }
+        try {
+            val completion = ExecutorCompletionService<UpdateManifest>(executor)
+            manifestUrls.forEach { address ->
+                completion.submit { UpdateManifest.parse(readJson(address)) }
+            }
+            var lastError: Exception? = null
+            repeat(manifestUrls.size) {
+                try {
+                    return@withContext completion.take().get()
+                } catch (error: ExecutionException) {
+                    lastError = (error.cause as? Exception) ?: IOException("更新清单无效")
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("更新检查已取消")
+                }
+            }
+            throw lastError ?: IOException("更新清单无效")
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     private fun readJson(address: String): JSONObject {

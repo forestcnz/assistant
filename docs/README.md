@@ -14,7 +14,11 @@
 
 ### Android 应用更新
 
-正式版由 `vX.Y.Z` 标签触发。应用从 GitHub Releases 的 Latest 读取 `update.json` 并下载正式签名 APK。检查更新、下载和安装入口位于「设置 → 版本」的应用更新卡片。已有正式版用户首次手动覆盖安装支持此功能的版本，后续可通过应用更新。
+正式版由 `vX.Y.Z` 标签触发。应用从 GitHub Releases 和 CNB 镜像的 Latest 并行读取 `update.json`，自动选用最先返回的清单，并下载正式签名 APK。检查更新、下载和安装入口位于「设置 → 版本」的应用更新卡片。已有正式版用户首次手动覆盖安装支持此功能的版本，后续可通过应用更新。
+
+GitHub Actions 在发布 GitHub Release 后会同步制品到 CNB 镜像仓库 `forestcnz/assistant`，需要配置仓库 Secret `CNB_TOKEN`（具备 `repo-code:rw` 和 `repo-release:rw` 权限）；未配置或同步失败时只告警，不影响 GitHub 发布。镜像地址为 `https://cnb.cool/forestcnz/assistant/-/releases`，其中 `update.json` 与 GitHub 完全相同。
+
+完整包和增量包同时提供 GitHub 与 CNB 下载地址。应用下载前会并行探测两个源，优先使用最先响应的源；下载失败时自动回退到另一个源。清单中的地址仍只允许本仓库 GitHub Release 地址，CNB 地址由已校验的 GitHub 地址推导。
 
 发布流程从上一正式版生成 HDiffPatch 差分，合成结果与新版 APK 字节一致且差分小于全包一半时，才写入 `update.json` 的 `patches`。设备上已安装的 APK 与差分记录的版本和 SHA-256 一致时，应用优先下载增量包，合成失败后可选择「下载完整包」。首次升级到支持增量更新的版本会下载完整包。
 

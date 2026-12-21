@@ -105,7 +105,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                     is IOException -> error.message?.take(100) ?: "网络请求失败"
                     else -> "更新清单无效"
                 }
-                mutableState.update { it.copy(checking = false, availableUpdate = null, notice = "GitHub：$message") }
+                mutableState.update { it.copy(checking = false, availableUpdate = null, notice = "检查更新失败：$message") }
                 return@launch
             }
             val notice = when {
@@ -241,8 +241,8 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                         failDownload(download, "增量包不可用")
                     } else {
                         val message = when {
-                            progress.assetMissing -> "GitHub 安装包暂不可用"
-                            else -> progress.message ?: "GitHub 下载中断，可立即重试"
+                            progress.assetMissing -> "安装包暂不可用"
+                            else -> progress.message ?: "下载中断，可立即重试"
                         }
                         showDownload(DownloadPhase.INTERRUPTED, message, progress.received)
                     }

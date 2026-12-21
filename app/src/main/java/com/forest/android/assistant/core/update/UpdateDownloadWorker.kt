@@ -20,6 +20,10 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URI
+import java.util.concurrent.CancellationException as FutureCancellationException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
 internal class UpdateDownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -65,7 +69,7 @@ internal class UpdateDownloadWorker(context: Context, params: WorkerParameters) 
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("雕雕助手 ${download.manifest.tag}")
-            .setContentText(if (download.patch == null) "正在从 GitHub 下载更新" else "正在下载增量包")
+            .setContentText(if (download.patch == null) "正在下载更新" else "正在下载增量包")
             .setContentIntent(openApp)
             .setProgress(0, 0, true)
             .setOngoing(true)
@@ -96,15 +100,103 @@ internal class UpdateTransfer(
     fun run(checkActive: () -> Unit) {
         if (target.isFile) return
 
-        val size = download.sizeBytes
-        val existing = partial.length()
-        val etag = if (existing in 1 until size && validator.isFile) validator.readText().takeIf(::strongEtag) else null
-        val offset = if (etag != null) existing else 0
-        if (!request(offset, etag, checkActive)) request(0, null, checkActive)
+        // 多个下载源时并行探测，优先使用最先响应的源；失败时依次回退到其他源。
+        val sources = preferFastestSource(download.urls, checkActive)
+        var lastError: Exception? = null
+        for (source in sources) {
+            val size = download.sizeBytes
+            val existing = partial.length()
+            val etag = if (existing in 1 until size && validator.isFile) validator.readText().takeIf(::strongEtag) else null
+            val offset = if (etag != null) existing else 0
+            try {
+                if (request(source, offset, etag, checkActive)) return
+                // 服务端不接受已有续传范围时，从头向同一源重试一次。
+                if (request(source, 0, null, checkActive)) return
+            } catch (error: UpdateStorageException) {
+                throw error
+            } catch (error: IOException) {
+                // 当前源不可用或中途失败，保留已下载数据并尝试下一个源。
+                lastError = error
+            }
+        }
+        throw lastError ?: IOException("没有可用的下载源")
     }
 
-    private fun request(offset: Long, etag: String?, checkActive: () -> Unit): Boolean {
-        var uri = URI(download.url)
+    /** 并行探测各下载源，返回的首项为最快可用源；探测全部失败时保留原始顺序。 */
+    private fun preferFastestSource(sources: List<String>, checkActive: () -> Unit): List<String> {
+        if (sources.size <= 1) return sources
+        val executor = Executors.newFixedThreadPool(sources.size) { runnable ->
+            Thread(runnable, "update-source-probe").apply { isDaemon = true }
+        }
+        try {
+            val completion = ExecutorCompletionService<String>(executor)
+            val futures = sources.map { source ->
+                completion.submit {
+                    if (probe(source, checkActive)) source else throw IOException("下载源不可用")
+                }
+            }
+            repeat(sources.size) {
+                val completed = try {
+                    completion.take()
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return sources
+                }
+                try {
+                    val winner = completed.get()
+                    futures.forEach { it.cancel(true) }
+                    return listOf(winner) + sources.filter { it != winner }
+                } catch (_: ExecutionException) {
+                    // 该源探测失败，继续等待其他源。
+                } catch (_: FutureCancellationException) {
+                    return sources
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return sources
+                }
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+        return sources
+    }
+
+    /** 用 Range 0-0 轻量探测下载源是否可用，并跟随重定向。 */
+    private fun probe(source: String, checkActive: () -> Unit): Boolean {
+        var uri = URI(source)
+        repeat(8) {
+            checkActive()
+            if (uri.scheme != "https") return false
+            val connection = openConnection(uri)
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 4_000
+                connection.readTimeout = 4_000
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                connection.setRequestProperty("User-Agent", "DiaoDiaoAssistant-Android")
+                connection.setRequestProperty("Range", "bytes=0-0")
+                val status = connection.responseCode
+                when (status) {
+                    in 300..399 -> {
+                        uri = uri.resolve(connection.getHeaderField("Location") ?: return false)
+                    }
+                    200, 206 -> {
+                        connection.inputStream.close()
+                        return true
+                    }
+                    else -> return false
+                }
+            } catch (_: IOException) {
+                return false
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return false
+    }
+
+    private fun request(source: String, offset: Long, etag: String?, checkActive: () -> Unit): Boolean {
+        var uri = URI(source)
         repeat(8) {
             checkActive()
             if (uri.scheme != "https") throw IOException("下载地址必须使用 HTTPS")

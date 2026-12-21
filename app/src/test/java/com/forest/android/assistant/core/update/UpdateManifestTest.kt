@@ -3,6 +3,7 @@ package com.forest.android.assistant.core.update
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -20,6 +21,15 @@ class UpdateManifestTest {
         assertThrows(IllegalArgumentException::class.java) {
             UpdateManifest.parse(update.toJson().put("versionCode", 8.5))
         }
+    }
+
+    @Test
+    fun cnbMirrorOnlyRewritesVersionedReleaseUrlsFromThisRepository() {
+        val github = "$GITHUB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk"
+        assertEquals("$CNB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk", mirrorUpdateUrl(github))
+        val patch = "$GITHUB_RELEASES/download/v0.1.7/assistant-7-to-8.hdiff"
+        assertEquals("$CNB_RELEASES/download/v0.1.7/assistant-7-to-8.hdiff", mirrorUpdateUrl(patch))
+        assertNull(mirrorUpdateUrl("https://example.com/assistant-v0.1.7-release.apk"))
     }
 
     @Test
