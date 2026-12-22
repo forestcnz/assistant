@@ -18,9 +18,9 @@ object RecordingFlow {
         searchRegionWidth: Int = DEFAULT_SEARCH_REGION_SIZE,
         searchRegionHeight: Int = DEFAULT_SEARCH_REGION_SIZE,
         trailingDelayMs: Long = 0,
-        // 保存为代码片段时为每次点击/长按同时生成「坐标点击」与「找图点击」两个节点：
+        // 录制任务与代码片段都为每次点击/长按同时生成「坐标点击」与「找图点击」两个节点：
         // 当前录制方式对应的节点启用，另一个禁用，方便在流程编辑器里直接切换而不重复点击。
-        dualActionNodes: Boolean = false
+        dualActionNodes: Boolean = true
     ): JSONObject {
         val nodes = JSONArray()
         steps.forEachIndexed { index, step ->

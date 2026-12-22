@@ -52,8 +52,17 @@ class RecordingFlowTest {
             image = "images/step_001.png", crop = crop, searchRegion = region
         )
         val flow = RecordingFlow.build(900, 1600, listOf(step), RecordingMode.IMAGE)
-        val node = flow.getJSONArray("nodes").getJSONObject(0)
+        val nodes = flow.getJSONArray("nodes")
+        assertEquals(2, nodes.length())
+        val node = nodes.getJSONObject(0)
         assertEquals("waitClick", node.getString("type"))
+        assertEquals("第1步 点击", node.getString("title"))
+        assertTrue(node.getBoolean("enabled"))
+        // 流程任务同样保留未生效的坐标点击备用节点，便于在流程编辑器中切换。
+        val alternate = nodes.getJSONObject(1)
+        assertEquals("click", alternate.getString("type"))
+        assertEquals("第1步 点击", alternate.getString("title"))
+        assertFalse(alternate.getBoolean("enabled"))
         val props = node.getJSONObject("props")
         assertEquals("images/step_001.png", props.getString("asset"))
         assertEquals("[300, 1000, 600, 600]", props.getString("region"))
