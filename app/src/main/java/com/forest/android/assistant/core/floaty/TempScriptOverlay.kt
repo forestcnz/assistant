@@ -107,7 +107,8 @@ object TempScriptOverlay {
     private const val MAX_POINTS = 99
     private const val CLICK_DURATION_MS = 30L
     private const val TOAST_MS = 1800L
-    private const val FIRST_CLICK_DELAY_MS = 35L
+    /** 第一轮第一次点击前的延迟，给用户留出看到开始提示后移开手指的时间。 */
+    private const val FIRST_CLICK_DELAY_MS = 1000L
     private const val PULSE_FRAME_MS = 33L
     /** 底栏拖动位置单独记忆，退出临时脚本后仍保留上次摆放位置。 */
     private const val BAR_PREFS = "temp_script_bar"
@@ -910,7 +911,7 @@ object TempScriptOverlay {
         mainHandler.removeCallbacks(pulseTick)
         mainHandler.postDelayed(pulseTick, PULSE_FRAME_MS)
 
-        // 等窗口触摸状态生效后再派发首点
+        // 等窗口触摸状态生效后再派发首点：第一轮首次点击延迟 1000ms，后续由 scheduleNextTick 按间隔触发
         val firstTick = Runnable {
             pendingNextTick = null
             if (token != runToken || state != State.RUNNING) return@Runnable
