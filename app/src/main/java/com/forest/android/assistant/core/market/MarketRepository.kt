@@ -4,10 +4,15 @@ import android.content.Context
 import com.forest.android.assistant.BuildConfig
 import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.core.task.TaskZip
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -21,9 +26,31 @@ internal data class MarketImportProgress(val phase: String, val receivedBytes: L
 
 internal class MarketRepository(private val context: Context) {
     suspend fun load(fresh: Boolean = false): List<MarketRelease> = withContext(Dispatchers.IO) {
+        // 并发读取所有数据源；单个镜像不可用时仍使用其余目录，全部失败才提示网络错误。
+        val outcomes = coroutineScope {
+            MarketDataSource.entries.map { source ->
+                async {
+                    try {
+                        source to Result.success(loadSource(source, fresh))
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        source to Result.failure(error)
+                    }
+                }
+            }.awaitAll()
+        }
+        val catalogs = outcomes.mapNotNull { (source, result) -> result.getOrNull()?.let { source to it } }
+        if (catalogs.isEmpty()) {
+            throw outcomes.firstNotNullOfOrNull { it.second.exceptionOrNull() } ?: IOException("暂时无法连接脚本市场")
+        }
+        MarketCatalog.merge(catalogs)
+    }
+
+    private fun loadSource(source: MarketDataSource, fresh: Boolean): List<MarketRelease> {
         // 跟踪发布时重新解析最新 Release，避免复用指向旧 Release 的缓存重定向。
         val query = if (fresh) "?refresh=${System.currentTimeMillis()}" else ""
-        val bytes = download("$MARKET_RELEASES/latest/download/catalog.json$query", fresh) { input ->
+        val bytes = download("${source.catalogUrl}$query", fresh) { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
@@ -34,7 +61,7 @@ internal class MarketRepository(private val context: Context) {
             }
             output.toByteArray()
         }
-        MarketCatalog.parse(bytes.toString(Charsets.UTF_8))
+        return MarketCatalog.parse(bytes.toString(Charsets.UTF_8), source)
     }
 
     suspend fun installedTasks(taskNames: List<String>): Map<MarketSource, String> = withContext(Dispatchers.IO) {
@@ -52,41 +79,64 @@ internal class MarketRepository(private val context: Context) {
         require(BuildConfig.VERSION_CODE >= release.minAppVersionCode) { "请先更新雕雕助手" }
         val current = load().firstOrNull { it.source == release.source }
             ?: error("脚本已下架，请返回市场刷新")
-        require(current.copy(revision = release.revision) == release) { "脚本信息已更新，请返回市场刷新" }
+        require(current.sameReleaseAs(release)) { "脚本信息已更新，请返回市场刷新" }
         val archive = File.createTempFile("market-", ".zip", context.cacheDir)
         val job = currentCoroutineContext()
         try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            var size = 0L
-            var lastReported = 0L
-            onProgress(MarketImportProgress("正在下载", 0, release.sizeBytes))
-            download(current.downloadUrl) { input ->
-                archive.outputStream().buffered().use { output ->
-                    val buffer = ByteArray(8192)
-                    while (true) {
-                        job.ensureActive()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        size += count
-                        require(size <= release.sizeBytes) { "下载文件超过预期大小" }
-                        digest.update(buffer, 0, count)
-                        output.write(buffer, 0, count)
-                        if (size - lastReported >= 64 * 1024 || size == release.sizeBytes) {
-                            lastReported = size
-                            onProgress(MarketImportProgress("正在下载", size, release.sizeBytes))
-                        }
-                    }
+            var lastError: Exception? = null
+            for (url in current.downloadUrls) {
+                try {
+                    downloadAndVerify(job, url, archive, release, onProgress)
+                    lastError = null
+                    break
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    // 当前镜像下载或校验失败时换下一个数据源重试。
+                    lastError = error
                 }
             }
-            onProgress(MarketImportProgress("校验文件", size, release.sizeBytes))
-            val sha = digest.digest().joinToString("") { "%02x".format(it) }
-            require(size == release.sizeBytes && sha == release.sha256) { "文件校验失败，请刷新市场后重试" }
+            lastError?.let { throw it }
             job.ensureActive()
-            onProgress(MarketImportProgress("导入任务", size, release.sizeBytes))
+            onProgress(MarketImportProgress("导入任务", release.sizeBytes, release.sizeBytes))
             TaskZip.importMarketTask(context, archive, release, name, overwrite)
         } finally {
             archive.delete()
         }
+    }
+
+    private fun downloadAndVerify(
+        job: CoroutineContext,
+        url: String,
+        archive: File,
+        release: MarketRelease,
+        onProgress: (MarketImportProgress) -> Unit,
+    ) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        var size = 0L
+        var lastReported = 0L
+        onProgress(MarketImportProgress("正在下载", 0, release.sizeBytes))
+        download(url) { input ->
+            archive.outputStream().buffered().use { output ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    job.ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    size += count
+                    require(size <= release.sizeBytes) { "下载文件超过预期大小" }
+                    digest.update(buffer, 0, count)
+                    output.write(buffer, 0, count)
+                    if (size - lastReported >= 64 * 1024 || size == release.sizeBytes) {
+                        lastReported = size
+                        onProgress(MarketImportProgress("正在下载", size, release.sizeBytes))
+                    }
+                }
+            }
+        }
+        onProgress(MarketImportProgress("校验文件", size, release.sizeBytes))
+        val sha = digest.digest().joinToString("") { "%02x".format(it) }
+        require(size == release.sizeBytes && sha == release.sha256) { "文件校验失败，请刷新市场后重试" }
     }
 
     private fun <T> download(address: String, fresh: Boolean = false, read: (InputStream) -> T): T {
@@ -122,6 +172,6 @@ internal class MarketRepository(private val context: Context) {
 
     private companion object {
         const val MAX_CATALOG_BYTES = 1024 * 1024
-        val DOWNLOAD_HOSTS = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+        val DOWNLOAD_HOSTS = MarketDataSource.entries.flatMap { it.downloadHosts }.toSet()
     }
 }

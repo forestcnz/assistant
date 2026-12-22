@@ -45,6 +45,57 @@ class MarketImportTest {
         }
     }
 
+    @Test fun supportsCnbMirrorCatalogAndDownloads() {
+        val release = MarketCatalog.parse(catalog(entry("arena")), MarketDataSource.CNB).single()
+        assertEquals(MarketDataSource.CNB, release.dataSource)
+        assertEquals(
+            "$MARKET_CNB_REPO/-/releases/download/market-${"a".repeat(40)}/arena.zip",
+            release.downloadUrl
+        )
+        assertEquals(listOf(release.downloadUrl), release.downloadUrls)
+        assertEquals(
+            "/forestcnz/assistant-scripts/tree/${"a".repeat(40)}/scripts/通用/流程演示",
+            java.net.URI(release.sourceUrl).path
+        )
+    }
+
+    @Test fun mergesMirrorCatalogsAndFallsBackToOtherDownloads() {
+        val githubRelease = MarketCatalog.parse(catalog(entry("arena"))).single()
+        val cnbRelease = MarketCatalog.parse(catalog(entry("arena")), MarketDataSource.CNB).single()
+        val merged = MarketCatalog.merge(listOf(
+            MarketDataSource.GITHUB to listOf(githubRelease),
+            MarketDataSource.CNB to listOf(cnbRelease),
+        )).single()
+        assertEquals(cnbRelease.revision, merged.revision)
+        assertEquals(
+            listOf(
+                "$MARKET_CNB_REPO/-/releases/download/market-${"a".repeat(40)}/arena.zip",
+                "$MARKET_RELEASES/download/market-${"a".repeat(40)}/arena.zip"
+            ),
+            merged.downloadUrls
+        )
+        // 导入前按内容比较，不因目录来自不同镜像而误报脚本已更新。
+        assertTrue(merged.sameReleaseAs(githubRelease))
+        assertTrue(githubRelease.sameReleaseAs(merged))
+        assertFalse(merged.sameReleaseAs(githubRelease.copy(sha256 = "c".repeat(64))))
+    }
+
+    @Test fun keepsOnlyMatchingChecksumMirrors() {
+        val githubRelease = MarketCatalog.parse(catalog(entry("arena"))).single()
+        val staleCnb = MarketCatalog.parse(
+            catalog(entry("arena").put("sha256", "c".repeat(64)).put("sizeBytes", 201)),
+            MarketDataSource.CNB
+        ).single()
+        val merged = MarketCatalog.merge(listOf(
+            MarketDataSource.GITHUB to listOf(githubRelease),
+            MarketDataSource.CNB to listOf(staleCnb),
+        )).single()
+        assertEquals(
+            listOf("$MARKET_RELEASES/download/market-${"a".repeat(40)}/arena.zip"),
+            merged.downloadUrls
+        )
+    }
+
     @Test fun readsScriptVersionAndAcceptsLegacyCatalogs() {
         assertEquals(1, MarketCatalog.parse(catalog(entry())).single().version)
         assertEquals(3, MarketCatalog.parse(catalog(entry().put("version", 3))).single().version)

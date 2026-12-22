@@ -9,7 +9,31 @@ import java.util.TimeZone
 
 internal const val MARKET_REPO = "https://github.com/forestcnz/assistant-scripts"
 internal const val MARKET_RELEASES = "$MARKET_REPO/releases"
+internal const val MARKET_CNB_REPO = "https://cnb.cool/forestcnz/assistant-scripts"
 internal const val MAX_MARKET_ZIP_BYTES = 20L * 1024 * 1024
+
+/** 脚本市场数据源：发布目录与安装包统一从各镜像读取，源码仍指向 GitHub 主仓库。 */
+internal enum class MarketDataSource(
+    val repo: String,
+    val releases: String,
+    val downloadHosts: Set<String>,
+) {
+    GITHUB(
+        MARKET_REPO,
+        MARKET_RELEASES,
+        setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"),
+    ),
+    CNB(
+        MARKET_CNB_REPO,
+        "$MARKET_CNB_REPO/-/releases",
+        setOf("cnb.cool"),
+    );
+
+    val catalogUrl: String get() = "$releases/latest/download/catalog.json"
+
+    fun zipUrl(revision: String, scriptId: String): String =
+        "$releases/download/market-$revision/$scriptId.zip"
+}
 
 internal data class MarketSource(val scriptId: String) {
     fun toJson(): JSONObject = JSONObject().put("scriptId", scriptId)
@@ -42,11 +66,21 @@ internal data class MarketRelease(
     val minAppVersionCode: Int,
     val sizeBytes: Long,
     val sha256: String,
-    val revision: String
+    val revision: String,
+    // 目录元数据来源与可用下载端点（含镜像）；下载失败时按顺序切换。
+    val dataSource: MarketDataSource = MarketDataSource.GITHUB,
+    val downloadSources: List<MarketDataSource> = listOf(dataSource),
 ) {
-    val downloadUrl: String get() = "$MARKET_RELEASES/download/market-$revision/${source.scriptId}.zip"
+    val downloadUrls: List<String>
+        get() = downloadSources.ifEmpty { listOf(dataSource) }.distinct()
+            .map { it.zipUrl(revision, source.scriptId) }
+    val downloadUrl: String get() = downloadUrls.first()
     val sourceUrl: String get() =
         "$MARKET_REPO/tree/$revision" + URI(null, null, "/scripts/${targetApp ?: "通用"}/$title", null).toASCIIString()
+
+    /** 导入前核对远端条目内容，忽略镜像来源与下载端点差异。 */
+    fun sameReleaseAs(other: MarketRelease): Boolean =
+        copy(dataSource = other.dataSource, downloadSources = other.downloadSources) == other
 }
 
 internal object MarketCatalog {
@@ -55,17 +89,55 @@ internal object MarketCatalog {
     private val revisionPattern = Regex("[0-9a-f]{40}")
     private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+")
 
-    fun parse(text: String): List<MarketRelease> {
+    fun parse(text: String, dataSource: MarketDataSource = MarketDataSource.GITHUB): List<MarketRelease> {
         val catalog = JSONObject(text)
         require(catalog.getInt("schemaVersion") == 1) { "市场目录版本不受支持" }
         val entries = catalog.getJSONArray("releases")
         require(entries.length() <= MAX_RELEASES) { "市场目录条目过多" }
-        val releases = (0 until entries.length()).map { readRelease(entries.getJSONObject(it)) }
+        val releases = (0 until entries.length()).map { readRelease(entries.getJSONObject(it), dataSource) }
         require(releases.map { it.source }.toSet().size == releases.size) { "市场目录包含重复脚本" }
         return releases.sortedWith(compareByDescending<MarketRelease> { it.updatedAt }.thenBy { it.title })
     }
 
-    private fun readRelease(json: JSONObject): MarketRelease {
+    /** 合并多个镜像目录：按脚本 ID 去重，元数据优先较新版本且同版本以 GitHub 为准；下载优先 CNB 镜像。 */
+    fun merge(catalogs: List<Pair<MarketDataSource, List<MarketRelease>>>): List<MarketRelease> {
+        val grouped = linkedMapOf<String, MutableList<MarketRelease>>()
+        catalogs.forEach { (_, releases) ->
+            releases.forEach { release ->
+                grouped.getOrPut(release.source.scriptId) { mutableListOf() } += release
+            }
+        }
+        return grouped.values.map { candidates ->
+            val ordered = candidates.sortedWith(
+                compareByDescending<MarketRelease> { it.updatedAt }
+                    .thenByDescending { it.version }
+                    .thenBy { sourcePreference(it.dataSource) }
+            )
+            val primary = ordered.first()
+            val mirrors = ordered.drop(1)
+                .filter {
+                    it.revision == primary.revision && it.sha256 == primary.sha256 &&
+                        it.sizeBytes == primary.sizeBytes
+                }
+                .map { it.dataSource }
+                .distinct()
+            val downloads = (listOf(primary.dataSource) + mirrors).distinct()
+                .sortedBy(::downloadPreference)
+            primary.copy(downloadSources = downloads)
+        }.sortedWith(compareByDescending<MarketRelease> { it.updatedAt }.thenBy { it.title })
+    }
+
+    private fun sourcePreference(source: MarketDataSource): Int = when (source) {
+        MarketDataSource.GITHUB -> 0
+        MarketDataSource.CNB -> 1
+    }
+
+    private fun downloadPreference(source: MarketDataSource): Int = when (source) {
+        MarketDataSource.CNB -> 0
+        MarketDataSource.GITHUB -> 1
+    }
+
+    private fun readRelease(json: JSONObject, dataSource: MarketDataSource): MarketRelease {
         val size = json.getLong("sizeBytes")
         val sha = json.getString("sha256")
         val revision = json.getString("revision")
@@ -105,7 +177,9 @@ internal object MarketCatalog {
             minAppVersionCode = minVersion,
             sizeBytes = size,
             sha256 = sha,
-            revision = revision
+            revision = revision,
+            dataSource = dataSource,
+            downloadSources = listOf(dataSource)
         )
     }
 
