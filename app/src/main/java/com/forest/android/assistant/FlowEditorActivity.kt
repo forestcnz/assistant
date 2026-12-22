@@ -7,14 +7,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -33,7 +37,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +77,7 @@ import com.forest.android.assistant.ui.SectionCard
 import com.forest.android.assistant.ui.StatusBadge
 import com.forest.android.assistant.ui.AppToast as Toast
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -86,6 +97,19 @@ internal data class FlowImageTarget(
     val field: String,
     val imageIndex: Int = -1,
     val label: String = "选择图片素材"
+)
+
+/** 拖拽落点提示样式：插入行整行高亮，步骤行在顶部或底部画插入线。 */
+private enum class FlowDropIndicator { BEFORE, AFTER, INSERT }
+
+/** 一次拖拽解析出的合法落点；index 沿用移动前列表下标，与 FlowDocument.moveTo 一致。 */
+private data class FlowDropTarget(
+    val parentId: String?,
+    val slot: String,
+    val index: Int,
+    val label: String,
+    val rowKey: String,
+    val indicator: FlowDropIndicator
 )
 
 /** 旋转屏幕后保留未保存的流程和当前展开的页面。 */
@@ -353,6 +377,20 @@ class FlowEditorActivity : ComponentActivity() {
     private fun FlowEditorScreen() {
         val runState by ScriptRunner.state.collectAsState()
         val running = runState.running
+        val listState = draft.listState
+        val haptics = LocalHapticFeedback.current
+        // 拖拽状态只保存在当前页面：长按步骤图标开始，松手后一次性写入流程文档。
+        var listTop by remember { mutableFloatStateOf(0f) }
+        var draggingId by remember { mutableStateOf<String?>(null) }
+        var dragPointerY by remember { mutableFloatStateOf(0f) }
+        var dropTarget by remember { mutableStateOf<FlowDropTarget?>(null) }
+        // 运行开始或页面只读时取消未完成的拖拽，避免高亮残留。
+        LaunchedEffect(running) {
+            if (running) {
+                draggingId = null
+                dropTarget = null
+            }
+        }
         val editingId = draft.editingId
         if (editingId != null) {
             FlowParamsScreen()
@@ -440,12 +478,49 @@ class FlowEditorActivity : ComponentActivity() {
                         LaunchedEffect(focusId, rows) {
                             if (focusId == null) return@LaunchedEffect
                             val index = rows.indexOfFirst { it.key == "step:$focusId" }
-                            if (index >= 0) draft.listState.scrollToItem(index)
+                            if (index >= 0) listState.scrollToItem(index)
                             if (draft.outlineFocusId == focusId) draft.outlineFocusId = null
                         }
+                        // 拖到列表上下边缘时自动滚动，便于长流程跨容器移动。
+                        LaunchedEffect(draggingId) {
+                            val id = draggingId ?: return@LaunchedEffect
+                            while (true) {
+                                val info = listState.layoutInfo
+                                val edge = 100f
+                                val delta = when {
+                                    dragPointerY < info.viewportStartOffset + edge -> -12f
+                                    dragPointerY > info.viewportEndOffset - edge -> 12f
+                                    else -> 0f
+                                }
+                                if (delta != 0f) {
+                                    listState.scrollBy(delta)
+                                    val doc = draft.document
+                                    if (doc != null) {
+                                        dropTarget = resolveFlowDropTarget(
+                                            doc, rows, listState.layoutInfo, dragPointerY, id
+                                        )
+                                    }
+                                }
+                                delay(16)
+                            }
+                        }
+                        if (!running && document != null && document.nodes.length() > 0) {
+                            val activeTarget = dropTarget
+                            Text(
+                                if (draggingId != null) {
+                                    "拖动中 · 松开放置到：${activeTarget?.label ?: "有效步骤或容器位置"}"
+                                } else {
+                                    "长按步骤图标拖动排序，可拖入其他容器；折叠的容器请先展开"
+                                },
+                                fontSize = 8.8.sp, lineHeight = 12.sp,
+                                color = if (draggingId != null) Color(AppPalette.PRIMARY)
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 1.dp)
+                            )
+                        }
                         LazyColumn(
-                            state = draft.listState,
-                            modifier = Modifier.fillMaxSize(),
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().onGloballyPositioned { listTop = it.positionInRoot().y },
                             contentPadding = PaddingValues(start = 15.dp, end = 15.dp, top = 4.dp, bottom = 28.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -464,9 +539,72 @@ class FlowEditorActivity : ComponentActivity() {
                             } else {
                                 items(rows, key = { it.key }) { row ->
                                     when (row) {
-                                        is OutlineRow.Step -> FlowStepRow(row.flat, running, documentAvailable = true)
+                                        is OutlineRow.Step -> {
+                                            val id = row.flat.node.optString("id")
+                                            val activeTarget = dropTarget
+                                            val dropEdge = activeTarget
+                                                ?.takeIf { it.rowKey == row.key && it.indicator != FlowDropIndicator.INSERT }
+                                                ?.indicator
+                                            val dragEnabled = !running && document != null
+                                            FlowStepRow(
+                                                flat = row.flat,
+                                                running = running,
+                                                documentAvailable = true,
+                                                dragEnabled = dragEnabled,
+                                                isDragging = draggingId == id,
+                                                dropEdge = dropEdge,
+                                                onDragStart = { iconTop, localY ->
+                                                    val doc = draft.document
+                                                    if (doc != null && draggingId == null) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        draggingId = id
+                                                        dragPointerY = iconTop - listTop + localY
+                                                        dropTarget = resolveFlowDropTarget(
+                                                            doc, rows, listState.layoutInfo, dragPointerY, id
+                                                        )
+                                                    }
+                                                },
+                                                onDrag = { deltaY ->
+                                                    if (draggingId == id) {
+                                                        dragPointerY += deltaY
+                                                        val doc = draft.document
+                                                        if (doc != null) {
+                                                            dropTarget = resolveFlowDropTarget(
+                                                                doc, rows, listState.layoutInfo, dragPointerY, id
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                onDragEnd = {
+                                                    if (draggingId == id) {
+                                                        val target = dropTarget
+                                                        draggingId = null
+                                                        dropTarget = null
+                                                        if (target != null &&
+                                                            mutate { it.moveTo(id, target.parentId, target.slot, target.index) }
+                                                        ) {
+                                                            expandPath(target.parentId)
+                                                            draft.outlineFocusId = id
+                                                            toast("已移动步骤")
+                                                        }
+                                                    }
+                                                },
+                                                onDragCancel = {
+                                                    if (draggingId == id) {
+                                                        draggingId = null
+                                                        dropTarget = null
+                                                    }
+                                                }
+                                            )
+                                        }
                                         is OutlineRow.Branch -> FlowBranchLabel(row.label, row.depth)
-                                        is OutlineRow.Insert -> FlowInsertRow(row.target, row.depth, running)
+                                        is OutlineRow.Insert -> {
+                                            val activeTarget = dropTarget
+                                            val isDropTarget = activeTarget?.let {
+                                                it.rowKey == row.key && it.indicator == FlowDropIndicator.INSERT
+                                            } == true
+                                            FlowInsertRow(row.target, row.depth, running, isDropTarget)
+                                        }
                                     }
                                 }
                             }
@@ -511,7 +649,18 @@ class FlowEditorActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun FlowStepRow(flat: FlowDocument.FlatNode, running: Boolean, documentAvailable: Boolean) {
+    private fun FlowStepRow(
+        flat: FlowDocument.FlatNode,
+        running: Boolean,
+        documentAvailable: Boolean,
+        dragEnabled: Boolean = false,
+        isDragging: Boolean = false,
+        dropEdge: FlowDropIndicator? = null,
+        onDragStart: (Float, Float) -> Unit = { _, _ -> },
+        onDrag: (Float) -> Unit = {},
+        onDragEnd: () -> Unit = {},
+        onDragCancel: () -> Unit = {}
+    ) {
         val node = flat.node
         val id = node.optString("id")
         val type = node.optString("type")
@@ -526,6 +675,12 @@ class FlowEditorActivity : ComponentActivity() {
         val collapsed = canFold && id in draft.collapsedIds
         val summaryText = if (collapsed) "已折叠 $childCount 个步骤" else summary
         val guideColor = Color(AppPalette.OUTLINE_VARIANT)
+        val dropColor = Color(AppPalette.PRIMARY)
+        var iconTop by remember(id) { mutableFloatStateOf(0f) }
+        val latestDragStart by rememberUpdatedState(onDragStart)
+        val latestDrag by rememberUpdatedState(onDrag)
+        val latestDragEnd by rememberUpdatedState(onDragEnd)
+        val latestDragCancel by rememberUpdatedState(onDragCancel)
         Row(
             Modifier.fillMaxWidth()
                 .drawBehind {
@@ -537,6 +692,18 @@ class FlowEditorActivity : ComponentActivity() {
                             strokeWidth = 1.dp.toPx(),
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
                         )
+                    }
+                    // 拖拽经过步骤行时，在行的上方或下方画出插入位置线。
+                    val stroke = 3.dp.toPx()
+                    when (dropEdge) {
+                        FlowDropIndicator.BEFORE -> drawLine(
+                            dropColor, Offset(0f, stroke / 2), Offset(size.width, stroke / 2), strokeWidth = stroke
+                        )
+                        FlowDropIndicator.AFTER -> drawLine(
+                            dropColor, Offset(0f, size.height - stroke / 2),
+                            Offset(size.width, size.height - stroke / 2), strokeWidth = stroke
+                        )
+                        else -> Unit
                     }
                 }
                 .padding(start = (flat.depth * 14).dp),
@@ -555,15 +722,47 @@ class FlowEditorActivity : ComponentActivity() {
                 }
             }
             Surface(
-                modifier = Modifier.weight(1f).clickable { draft.editingId = id },
-                color = if (container) Color(AppPalette.SURFACE_CONTAINER_LOW) else MaterialTheme.colorScheme.surface,
+                modifier = Modifier.weight(1f),
+                color = when {
+                    isDragging -> MaterialTheme.colorScheme.secondaryContainer
+                    container -> Color(AppPalette.SURFACE_CONTAINER_LOW)
+                    else -> MaterialTheme.colorScheme.surface
+                },
+                shadowElevation = if (isDragging) 6.dp else 0.dp,
                 shape = RoundedCornerShape(12.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                border = BorderStroke(
+                    if (isDragging) 1.5.dp else 1.dp,
+                    if (isDragging) dropColor else MaterialTheme.colorScheme.outlineVariant
+                )
             ) {
                 Row(Modifier.padding(horizontal = 7.dp, vertical = 5.dp).alpha(if (enabled) 1f else .5f),
                     verticalAlignment = Alignment.CenterVertically) {
-                    FlowIconTile(type, warning = !supported)
-                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    // 长按图标拖动排序；普通点击仍进入步骤参数页。
+                    Box(
+                        Modifier.size(32.dp)
+                            .semantics {
+                                contentDescription = if (dragEnabled) "长按拖动步骤「$title」" else "步骤图标「$title」"
+                            }
+                            .onGloballyPositioned { iconTop = it.positionInRoot().y }
+                            .pointerInput(id, dragEnabled) {
+                                if (dragEnabled) detectDragGesturesAfterLongPress(
+                                    onDragStart = { offset -> latestDragStart(iconTop, offset.y) },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        latestDrag(amount.y)
+                                    },
+                                    onDragEnd = { latestDragEnd() },
+                                    onDragCancel = { latestDragCancel() }
+                                )
+                            }
+                            .clickable(enabled = !isDragging) { draft.editingId = id },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        FlowIconTile(type, warning = !supported)
+                    }
+                    Column(
+                        Modifier.weight(1f).clickable { draft.editingId = id }.padding(horizontal = 8.dp)
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(title, fontSize = 10.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -618,19 +817,26 @@ class FlowEditorActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun FlowInsertRow(target: FlowInsertTarget, depth: Int, running: Boolean) {
-        val outline = Color(AppPalette.OUTLINE_VARIANT)
+    private fun FlowInsertRow(
+        target: FlowInsertTarget,
+        depth: Int,
+        running: Boolean,
+        isDropTarget: Boolean = false
+    ) {
+        val outline = if (isDropTarget) Color(AppPalette.PRIMARY) else Color(AppPalette.OUTLINE_VARIANT)
+        val background = if (isDropTarget) Color(AppPalette.PRIMARY_CONTAINER) else Color.White.copy(alpha = .55f)
         Row(Modifier.fillMaxWidth().padding(start = (depth * 14 + 22).dp)) {
             Row(
                 Modifier.weight(1f).heightIn(min = 31.dp)
-                    .background(Color.White.copy(alpha = .55f), RoundedCornerShape(10.dp))
+                    .background(background, RoundedCornerShape(10.dp))
                     .drawBehind {
                         drawRoundRect(
                             color = outline,
                             cornerRadius = CornerRadius(10.dp.toPx()),
                             style = Stroke(
-                                width = 1.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                                width = if (isDropTarget) 2.dp.toPx() else 1.dp.toPx(),
+                                pathEffect = if (isDropTarget) null
+                                else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
                             )
                         )
                     }
@@ -1060,7 +1266,12 @@ class FlowEditorActivity : ComponentActivity() {
             override val key: String = "step:" + flat.node.optString("id")
         }
 
-        data class Branch(override val key: String, val label: String, val depth: Int) : OutlineRow
+        data class Branch(
+            override val key: String,
+            val label: String,
+            val depth: Int,
+            val dropTarget: FlowInsertTarget
+        ) : OutlineRow
 
         data class Insert(val target: FlowInsertTarget, val depth: Int) : OutlineRow {
             // 同一容器现在有开头和末尾两个入口，key 必须带上索引避免重复。
@@ -1071,6 +1282,64 @@ class FlowEditorActivity : ComponentActivity() {
     /** 可折叠的容器类型；switchCase 也是带子步骤的分支，一并支持收起。 */
     private fun isFoldable(type: String): Boolean =
         type in setOf("sequence", "repeat", "condition", "onError", "imageSwitch", "switchCase")
+
+    /**
+     * 根据手指相对大纲列表的纵向位置解析拖动落点。
+     * 步骤行按上下半区决定放到之前或之后，插入行和分支标题映射到对应容器位置；
+     * 过滤非法目标（自身子树、类型限制）与无变化的落点。
+     */
+    private fun resolveFlowDropTarget(
+        document: FlowDocument,
+        rows: List<OutlineRow>,
+        layoutInfo: LazyListLayoutInfo,
+        pointerY: Float,
+        draggingId: String
+    ): FlowDropTarget? {
+        val source = document.find(draggingId) ?: return null
+        val visible = layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) return null
+        // 指针落在行间距时取最近的可见行，避免拖动目标闪烁消失。
+        val item = visible.firstOrNull { pointerY >= it.offset && pointerY < it.offset + it.size }
+            ?: visible.minByOrNull { info ->
+                val top = info.offset
+                val bottom = info.offset + info.size
+                when {
+                    pointerY < top -> top - pointerY
+                    pointerY >= bottom -> pointerY - bottom
+                    else -> 0f
+                }
+            } ?: return null
+        val row = rows.firstOrNull { it.key == item.key } ?: return null
+        val candidate = when (row) {
+            is OutlineRow.Step -> {
+                val flat = row.flat
+                val before = pointerY < item.offset + item.size / 2f
+                val index = if (before) flat.index else flat.index + 1
+                FlowDropTarget(
+                    flat.parentId, flat.slot, index,
+                    "在「${stepTitle(flat.node)}」${if (before) "之前" else "之后"}",
+                    row.key,
+                    if (before) FlowDropIndicator.BEFORE else FlowDropIndicator.AFTER
+                )
+            }
+            is OutlineRow.Insert -> FlowDropTarget(
+                row.target.parentId, row.target.slot, row.target.index, row.target.label,
+                row.key, FlowDropIndicator.INSERT
+            )
+            is OutlineRow.Branch -> {
+                val target = row.dropTarget
+                FlowDropTarget(
+                    target.parentId, target.slot, target.index, target.label,
+                    "insert:${target.parentId}:${target.slot}:${target.index}",
+                    FlowDropIndicator.INSERT
+                )
+            }
+        }
+        if (!document.canMoveTo(draggingId, candidate.parentId, candidate.slot)) return null
+        val sameList = source.parentId == candidate.parentId && source.slot == candidate.slot
+        if (sameList && (candidate.index == source.index || candidate.index == source.index + 1)) return null
+        return candidate
+    }
 
     /** 把树展开成大纲行；每个容器的开头和末尾都保留插入入口，折叠时隐藏内部行。 */
     private fun outlineRows(document: FlowDocument, collapsedIds: Set<String>): List<OutlineRow> {
@@ -1121,18 +1390,21 @@ class FlowEditorActivity : ComponentActivity() {
                         "condition" -> {
                             val thenNodes = node.optJSONArray("then") ?: JSONArray()
                             val elseNodes = node.optJSONArray("else") ?: JSONArray()
-                            rows += OutlineRow.Branch("branch:$id:then", "如果", depth + 1)
-                            walkList(thenNodes, id, "then", depth + 1, "「如果」分支开头", "「如果」分支末尾")
-                            rows += OutlineRow.Branch("branch:$id:else", "否则", depth + 1)
-                            walkList(elseNodes, id, "else", depth + 1, "「否则」分支开头", "「否则」分支末尾")
+                            val thenStart = FlowInsertTarget(id, "then", 0, "「如果」分支开头")
+                            rows += OutlineRow.Branch("branch:$id:then", "如果", depth + 1, thenStart)
+                            walkList(thenNodes, id, "then", depth + 1, thenStart.label, "「如果」分支末尾")
+                            val elseStart = FlowInsertTarget(id, "else", 0, "「否则」分支开头")
+                            rows += OutlineRow.Branch("branch:$id:else", "否则", depth + 1, elseStart)
+                            walkList(elseNodes, id, "else", depth + 1, elseStart.label, "「否则」分支末尾")
                         }
                         "imageSwitch" -> {
                             // 命中项本身是 switchCase，不能直接插入普通模块；进入每个命中分支后再提供入口。
                             val cases = node.optJSONArray("children") ?: JSONArray()
                             walk(cases, id, "children", depth + 1)
                             val fallback = node.optJSONArray("else") ?: JSONArray()
-                            rows += OutlineRow.Branch("branch:$id:else", "都不命中", depth + 1)
-                            walkList(fallback, id, "else", depth + 1, "「都不命中」分支开头", "「都不命中」分支末尾")
+                            val elseStart = FlowInsertTarget(id, "else", 0, "「都不命中」分支开头")
+                            rows += OutlineRow.Branch("branch:$id:else", "都不命中", depth + 1, elseStart)
+                            walkList(fallback, id, "else", depth + 1, elseStart.label, "「都不命中」分支末尾")
                         }
                         "switchCase" -> {
                             val children = node.optJSONArray("children") ?: JSONArray()

@@ -184,6 +184,47 @@ class FlowDocumentTest {
     }
 
     @Test
+    fun validatesDragMovesAcrossContainers() {
+        val condition = JSONObject().put("id", "cond").put("type", "condition")
+            .put("props", JSONObject().put("conditionKind", "image").put("conditionValue", "a.png"))
+            .put("then", JSONArray()).put("else", JSONArray())
+        val imageSwitch = JSONObject().put("id", "sw").put("type", "imageSwitch")
+            .put("props", JSONObject())
+            .put("children", JSONArray().put(JSONObject().put("id", "case1").put("type", "switchCase")
+                .put("props", JSONObject()).put("children", JSONArray())))
+            .put("else", JSONArray())
+        val document = FlowDocument.parse(document(
+            node("seq", "sequence").put("children", JSONArray().put(node("child", "wait"))),
+            JSONObject().put("id", "loop").put("type", "repeat")
+                .put("props", JSONObject().put("mode", "count").put("count", 2))
+                .put("children", JSONArray().put(node("brk", "break"))),
+            node("err", "onError").put("children", JSONArray()),
+            condition,
+            imageSwitch
+        ))
+
+        // 同层与跨容器移动都允许，但不能移入自身子树。
+        assertTrue(document.canMoveTo("child", null, "children"))
+        assertTrue(document.canMoveTo("child", "seq", "children"))
+        assertTrue(document.canMoveTo("child", "cond", "then"))
+        assertFalse(document.canMoveTo("seq", "child", "children"))
+        assertTrue(document.moveTo("child", "cond", "then", 0))
+        assertEquals(1, document.find("cond")!!.node.getJSONArray("then").length())
+
+        // 退出循环/进入下一轮只能放在循环内；switchCase 只能留在图片分支的命中项列表。
+        assertFalse(document.canMoveTo("brk", null, "children"))
+        assertTrue(document.canMoveTo("brk", "loop", "children"))
+        assertFalse(document.canMoveTo("brk", "seq", "children"))
+        assertFalse(document.canMoveTo("case1", null, "children"))
+        assertTrue(document.canMoveTo("case1", "sw", "children"))
+        assertFalse(document.canMoveTo("brk", "sw", "children"))
+
+        // 锚点、异常兜底只能位于主流程顶层，已在顶层的异常兜底允许调整位置。
+        assertTrue(document.canMoveTo("err", null, "children"))
+        assertFalse(document.canMoveTo("err", "seq", "children"))
+    }
+
+    @Test
     fun editedDocumentStillCompiles() {
         val document = FlowDocument.parse(document())
         val click = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("click"))

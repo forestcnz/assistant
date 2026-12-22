@@ -102,13 +102,30 @@ class FlowDocument private constructor(private val root: JSONObject) {
         return true
     }
 
+    /** 拖拽移动到目标容器前校验类型限制和目标槽位，并禁止移入自身子树。 */
+    fun canMoveTo(id: String, parentId: String?, slot: String): Boolean {
+        val source = find(id) ?: return false
+        if (parentId == id || isDescendant(parentId, id)) return false
+        val parentNode = if (parentId == null) null else find(parentId)?.node ?: return false
+        val sourceType = source.node.optString("type")
+        val parentType = parentNode?.optString("type")
+        if (sourceType == "switchCase") return parentType == "imageSwitch" && slot == "children"
+        if (parentType == "imageSwitch" && slot == "children") return false
+        val topLevel = parentId == null
+        return when (sourceType) {
+            "anchor", "onError" -> topLevel && slot == "children"
+            "break", "continue" -> ancestorTypes(parentId).contains("repeat")
+            else -> true
+        }
+    }
+
     /**
      * 移动到另一个容器末尾。禁止把节点移进自己的子树，避免形成环。
      * targetIndex 等于目标数组长度时表示追加到末尾。
      */
     fun moveTo(id: String, parentId: String?, slot: String, targetIndex: Int): Boolean {
         val source = find(id) ?: return false
-        if (parentId == id || isDescendant(parentId, id)) return false
+        if (!canMoveTo(id, parentId, slot)) return false
         val sourceList = list(source.parentId, source.slot)
         val targetList = list(parentId, slot)
         // 同层移动时，先移除会让目标索引前移一位。
