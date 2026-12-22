@@ -384,6 +384,8 @@ class FlowEditorActivity : ComponentActivity() {
         var draggingId by remember { mutableStateOf<String?>(null) }
         var dragPointerY by remember { mutableFloatStateOf(0f) }
         var dropTarget by remember { mutableStateOf<FlowDropTarget?>(null) }
+        // 拖动落点后恢复原滚动位置，避免被移动的步骤被滚到屏幕顶部。
+        var pendingScrollRestore by remember { mutableStateOf<Pair<Int, Int>?>(null) }
         // 运行开始或页面只读时取消未完成的拖拽，避免高亮残留。
         LaunchedEffect(running) {
             if (running) {
@@ -480,6 +482,14 @@ class FlowEditorActivity : ComponentActivity() {
                             val index = rows.indexOfFirst { it.key == "step:$focusId" }
                             if (index >= 0) listState.scrollToItem(index)
                             if (draft.outlineFocusId == focusId) draft.outlineFocusId = null
+                        }
+                        // 拖动完成后在新行顺序生效后再恢复滚动位置，保持松手时的视口。
+                        val scrollRestore = pendingScrollRestore
+                        LaunchedEffect(scrollRestore, rows) {
+                            if (scrollRestore != null) {
+                                listState.scrollToItem(scrollRestore.first, scrollRestore.second)
+                                pendingScrollRestore = null
+                            }
                         }
                         // 拖到列表上下边缘时自动滚动，便于长流程跨容器移动。
                         LaunchedEffect(draggingId) {
@@ -580,12 +590,18 @@ class FlowEditorActivity : ComponentActivity() {
                                                         val target = dropTarget
                                                         draggingId = null
                                                         dropTarget = null
-                                                        if (target != null &&
-                                                            mutate { it.moveTo(id, target.parentId, target.slot, target.index) }
-                                                        ) {
-                                                            expandPath(target.parentId)
-                                                            draft.outlineFocusId = id
-                                                            toast("已移动步骤")
+                                                        if (target != null) {
+                                                            val savedIndex = listState.firstVisibleItemIndex
+                                                            val savedOffset = listState.firstVisibleItemScrollOffset
+                                                            if (mutate {
+                                                                    it.moveTo(id, target.parentId, target.slot, target.index)
+                                                                }
+                                                            ) {
+                                                                expandPath(target.parentId)
+                                                                // 在新行顺序生效后恢复松手时的滚动位置。
+                                                                pendingScrollRestore = savedIndex to savedOffset
+                                                                toast("已移动步骤")
+                                                            }
                                                         }
                                                     }
                                                 },
