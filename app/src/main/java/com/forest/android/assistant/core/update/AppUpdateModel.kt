@@ -37,11 +37,13 @@ internal data class AppUpdateState(
     val downloadSource: String? = null,
     // 最近一次成功获取更新清单的数据源，尚未开始下载时用于展示来源。
     val manifestSource: String? = null,
+    // 启动检查发现的新版本；界面顶部提示展示后清空。
+    val startupUpdatePrompt: UpdateManifest? = null,
 )
 
 internal class AppUpdateModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
-    private val repository = UpdateRepository()
+    private val repository = UpdateRepository(application)
     private val downloads = UpdateDownloads(application, prefs)
     private val downloadMutex = Mutex()
     private val mutableState = MutableStateFlow(AppUpdateState(automatic = prefs.getBoolean("automatic", true)))
@@ -49,6 +51,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
     private var installedCode = 0L
     private var currentDownload: UpdateDownload? = null
     private var downloadRefresh: Job? = null
+    private var startupChecked = false
 
     init {
         viewModelScope.launch {
@@ -87,11 +90,26 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
     }
 
     fun check(manual: Boolean) {
+        checkInternal(manual = manual, force = false, startup = false)
+    }
+
+    /** APP 启动时检查一次更新，不受每日检查间隔限制；发现新版本时触发顶部提示。 */
+    fun checkOnStartup() {
+        if (startupChecked) return
+        startupChecked = true
+        checkInternal(manual = false, force = true, startup = true)
+    }
+
+    fun dismissStartupPrompt() {
+        mutableState.update { it.copy(startupUpdatePrompt = null) }
+    }
+
+    private fun checkInternal(manual: Boolean, force: Boolean, startup: Boolean) {
         val current = state.value
         if (current.official != true || current.checking || current.downloadPhase != DownloadPhase.IDLE) return
         if (!manual && !current.automatic) return
         val now = System.currentTimeMillis()
-        if (!manual && now - prefs.getLong("last_check", 0) in 0 until CHECK_INTERVAL_MS) return
+        if (!force && !manual && now - prefs.getLong("last_check", 0) in 0 until CHECK_INTERVAL_MS) return
         prefs.edit().putLong("last_check", now).apply()
         mutableState.update { it.copy(checking = true, notice = null) }
         viewModelScope.launch {
@@ -100,6 +118,11 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                // 仅启动检查遇到网络异常时保持静默，其余检查仍按原逻辑提示错误。
+                if (startup) {
+                    mutableState.update { it.copy(checking = false, notice = null) }
+                    return@launch
+                }
                 val message = when (error) {
                     is SocketTimeoutException -> "连接超时"
                     is UnknownHostException -> "无法访问服务器"
@@ -118,13 +141,26 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
             }
             val latest = manifest.takeIf { notice == null }
             mutableState.update {
-                it.copy(checking = false, availableUpdate = latest, manifestSource = checked.source, notice = notice)
+                it.copy(
+                    checking = false,
+                    availableUpdate = latest,
+                    manifestSource = checked.source,
+                    notice = notice,
+                    startupUpdatePrompt = if (startup && latest != null) latest else it.startupUpdatePrompt,
+                )
             }
         }
     }
 
     fun showNotice(message: String) {
         mutableState.update { it.copy(notice = message) }
+    }
+
+    /** 切换数据源后清空旧来源提示，并在空闲时立即按新数据源检查一次更新。 */
+    fun refreshForDataSourceChange() {
+        if (state.value.downloadPhase != DownloadPhase.IDLE) return
+        mutableState.update { it.copy(manifestSource = null, notice = null) }
+        check(manual = true)
     }
 
     fun startDownload() {

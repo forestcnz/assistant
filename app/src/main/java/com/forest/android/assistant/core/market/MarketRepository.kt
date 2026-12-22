@@ -33,9 +33,10 @@ internal class MarketRepository(private val context: Context) {
     suspend fun load(fresh: Boolean = false): List<MarketRelease> = loadWithSources(fresh).releases
 
     suspend fun loadWithSources(fresh: Boolean = false): MarketCatalogResult = withContext(Dispatchers.IO) {
-        // 并发读取所有数据源；单个镜像不可用时仍使用其余目录，全部失败才提示网络错误。
+        // 按设置读取指定数据源；自动模式并发读取全部来源，单个镜像不可用时仍使用其余目录。
+        val available = DownloadSourceSettings.marketSources(context)
         val outcomes = coroutineScope {
-            MarketDataSource.entries.map { source ->
+            available.map { source ->
                 async {
                     try {
                         source to Result.success(loadSource(source, fresh))

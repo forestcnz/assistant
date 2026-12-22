@@ -11,6 +11,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.forest.android.assistant.MainActivity
+import com.forest.android.assistant.core.market.DownloadSourceSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -37,9 +38,12 @@ internal class UpdateDownloadWorker(context: Context, params: WorkerParameters) 
             }
             try {
                 val directory = downloads.updateDirectory()
-                val transfer = UpdateTransfer(directory, download, onSource = { source ->
-                    downloads.setDownloadSource(updateSourceName(source))
-                })
+                val preference = DownloadSourceSettings.selected(applicationContext)
+                val transfer = UpdateTransfer(directory, download,
+                    sourceUrls = download.urlsFor(preference),
+                    onSource = { source ->
+                        downloads.setDownloadSource(updateSourceName(source))
+                    })
                 val notification = showNotification(download)
                 try {
                     transfer.run { ensureActive() }
@@ -93,6 +97,8 @@ internal class UpdateTransfer(
     private val download: UpdateDownload,
     private val openConnection: (URI) -> HttpsURLConnection = { it.toURL().openConnection() as HttpsURLConnection },
     private val onSource: (String) -> Unit = {},
+    // 数据源设置筛选后的下载地址，未指定时沿用全部地址。
+    private val sourceUrls: List<String> = download.urls,
 ) {
     private val target = File(directory, download.payloadName)
     private val partial = File(directory, download.partialName)
@@ -102,7 +108,7 @@ internal class UpdateTransfer(
         if (target.isFile) return
 
         // 多个下载源时并行探测，优先使用最先响应的源；失败时依次回退到其他源。
-        val sources = preferFastestSource(download.urls, checkActive)
+        val sources = preferFastestSource(sourceUrls, checkActive)
         var lastError: Exception? = null
         for (source in sources) {
             // 在实际开始下载前上报当前源，供界面显示并随源切换更新。

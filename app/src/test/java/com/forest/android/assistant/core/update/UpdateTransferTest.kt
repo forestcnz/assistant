@@ -1,5 +1,7 @@
 package com.forest.android.assistant.core.update
 
+import com.forest.android.assistant.core.market.DownloadSourcePreference
+import com.forest.android.assistant.core.market.MarketDataSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -61,6 +63,24 @@ class UpdateTransferTest {
         run(invalid, replacement)
         assertNull(replacement.getRequestProperty("Range"))
         assertEquals("12345678", target.readText())
+    }
+
+    @Test
+    fun preferencesFilterUpdateDownloadUrls() {
+        val update = mirroredDownload("preference.apk")
+        assertEquals(update.urls, update.urlsFor(DownloadSourcePreference.AUTO))
+        assertEquals(listOf(update.urls[0]), update.urlsFor(DownloadSourcePreference.GITHUB))
+        assertEquals(listOf(update.urls[1]), update.urlsFor(DownloadSourcePreference.CNB))
+    }
+
+    @Test
+    fun sourcePreferenceParsingAndMarketMapping() {
+        assertEquals(DownloadSourcePreference.AUTO, DownloadSourcePreference.fromStored(null))
+        assertEquals(DownloadSourcePreference.AUTO, DownloadSourcePreference.fromStored("unknown"))
+        assertEquals(DownloadSourcePreference.CNB, DownloadSourcePreference.fromStored("CNB"))
+        assertNull(DownloadSourcePreference.AUTO.marketSource)
+        assertEquals(MarketDataSource.GITHUB, DownloadSourcePreference.GITHUB.marketSource)
+        assertEquals(MarketDataSource.CNB, DownloadSourcePreference.CNB.marketSource)
     }
 
     @Test

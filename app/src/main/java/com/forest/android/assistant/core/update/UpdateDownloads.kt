@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.await
 import androidx.work.workDataOf
 import com.forest.android.assistant.BuildConfig
+import com.forest.android.assistant.core.market.DownloadSourcePreference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,6 +31,12 @@ internal data class UpdateDownload(
     val url get() = manifest.apkUrl
     // 下载源为 GitHub 地址，CNB 地址由已校验的 GitHub 地址推导。
     val urls get() = listOfNotNull(url, mirrorUpdateUrl(url)).distinct()
+    /** 按数据源设置筛选本次允许使用的下载地址；自动模式保留全部并按探测速度排序。 */
+    fun urlsFor(preference: DownloadSourcePreference): List<String> = when (preference) {
+        DownloadSourcePreference.AUTO -> urls
+        DownloadSourcePreference.GITHUB -> urls.filter { it.startsWith(GITHUB_RELEASES) }
+        DownloadSourcePreference.CNB -> urls.filter { it.startsWith(CNB_RELEASES) }
+    }
     val payloadName get() = fileName
     val partialName get() = "$payloadName.download"
     val workName get() = "app-update-$fileName"

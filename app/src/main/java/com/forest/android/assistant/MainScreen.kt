@@ -16,6 +16,7 @@ import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.ui.AppToast as Toast
 import com.forest.android.assistant.ui.AppBottomNavigation
 import com.forest.android.assistant.ui.ScriptMarket
+import com.forest.android.assistant.ui.StartupUpdateBanner
 import com.forest.android.assistant.ui.TransferPage
 import com.forest.android.assistant.ui.main.*
 import kotlinx.coroutines.Dispatchers
@@ -46,37 +47,45 @@ internal fun MainActivity.MainScreen() {
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = { AppBottomNavigation(mainTab) { mainTab = it } },
-    ) { padding ->
-        // 内容在宽屏居中；各页面分别保存滚动位置。
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            Box(
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = { AppBottomNavigation(mainTab) { mainTab = it } },
+        ) { padding ->
+            // 内容在宽屏居中；各页面分别保存滚动位置。
+            Column(
                 modifier = Modifier
-                    .fillMaxSize(),
-                contentAlignment = Alignment.TopCenter
+                    .fillMaxSize()
+                    .padding(padding)
             ) {
-                Column(
+                Box(
                     modifier = Modifier
-                        .widthIn(max = 840.dp)
-                        .fillMaxHeight()
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
                 ) {
-                    pageStates.SaveableStateProvider(mainTab) {
-                        when (mainTab) {
-                            0 -> TaskWorkspace(runState)
-                            1 -> LogsTab(logs)
-                            2 -> PermissionsTab()
-                            else -> SettingsTab(launcherEnabled, updateState)
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 840.dp)
+                            .fillMaxHeight()
+                    ) {
+                        pageStates.SaveableStateProvider(mainTab) {
+                            when (mainTab) {
+                                0 -> TaskWorkspace(runState)
+                                1 -> LogsTab(logs)
+                                2 -> PermissionsTab()
+                                else -> SettingsTab(launcherEnabled, updateState)
+                            }
                         }
                     }
                 }
             }
         }
+        StartupUpdateBanner(
+            update = updateState.startupUpdatePrompt,
+            onDismiss = appUpdate::dismissStartupPrompt,
+            onOpen = { showAppUpdate = true },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
     MainDialogHost()
 }

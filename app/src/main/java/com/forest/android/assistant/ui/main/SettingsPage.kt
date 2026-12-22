@@ -35,6 +35,8 @@ import android.content.ClipboardManager
 import com.forest.android.assistant.core.floaty.FloatyManager
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.image.ScreenCapture
+import com.forest.android.assistant.core.market.DownloadSourcePreference
+import com.forest.android.assistant.core.market.DownloadSourceSettings
 import com.forest.android.assistant.core.task.TaskExecutionSettings
 import com.forest.android.assistant.core.update.AppUpdateState
 import com.forest.android.assistant.core.web.LanWebServer
@@ -76,6 +78,10 @@ internal fun MainActivity.SettingsTab(launcherEnabled: Boolean, update: AppUpdat
             WorkCard(Modifier.fillMaxWidth()) {
                 DesignRow("截屏通道设置", ScreenCapture.mode(this@SettingsTab).label + " · 点击更换并测试",
                     R.drawable.ic_tool_shot, compact = true) { openCaptureDialog() }
+            }
+            SectionLabel("数据源", compact = true)
+            WorkCard(Modifier.fillMaxWidth()) {
+                DataSourceRow()
             }
             SectionLabel("快捷入口", compact = true)
             WorkCard(Modifier.fillMaxWidth()) {
@@ -124,6 +130,37 @@ private fun MainActivity.LanWebDialog(
     onDismiss: () -> Unit
 ) {
     LanEditorPage(state, onDismiss, onStart, onStop, onCopy)
+}
+
+/** 数据源切换：应用更新与脚本市场共用，支持自动匹配或固定 GitHub / CNB。 */
+@Composable
+private fun MainActivity.DataSourceRow() {
+    var preference by remember { mutableStateOf(DownloadSourceSettings.selected(this)) }
+    var showSheet by rememberSaveable { mutableStateOf(false) }
+    DesignRow(
+        "数据源",
+        "应用更新与脚本市场 · 当前 ${preference.label}",
+        R.drawable.ic_import,
+        compact = true,
+        trailing = { StatusBadge(preference.label) }
+    ) { showSheet = true }
+    if (showSheet) {
+        ActionSheet("数据源", onDismiss = { showSheet = false }) {
+            Text("选择应用更新与脚本市场使用的数据源", fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(10.dp))
+            DownloadSourcePreference.entries.forEachIndexed { index, option ->
+                ChoiceCard(option.label, option.description, selected = preference == option, compact = true) {
+                    DownloadSourceSettings.setSelected(this@DataSourceRow, option)
+                    preference = option
+                    showSheet = false
+                    appUpdate.refreshForDataSourceChange()
+                    Toast.makeText(this@DataSourceRow, "数据源已切换为 ${option.label}", Toast.LENGTH_SHORT).show()
+                }
+                if (index < DownloadSourcePreference.entries.lastIndex) Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
 }
 
 /**

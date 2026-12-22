@@ -383,7 +383,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 appUpdate.state.first { it.official != null }
-                appUpdate.check(manual = false)
+                appUpdate.checkOnStartup()
                 appUpdate.state.map { it.downloadPhase }.distinctUntilChanged().collectLatest { phase ->
                     if (phase == DownloadPhase.DOWNLOADING || phase == DownloadPhase.INTERRUPTED) {
                         while (true) {
