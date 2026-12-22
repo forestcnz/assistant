@@ -692,7 +692,7 @@
     }
     if (type === "sequence") node.children = [];
     if (type === "condition") {
-      Object.assign(node.props, { conditionKind: "image", conditionValue: "", combine: "single" });
+      Object.assign(node.props, { conditionKind: "image", conditionValue: "", combine: "single", click: false });
       node.then = [];
       node.else = [];
     }
@@ -826,7 +826,7 @@
       case "swipe": return `滑动 ${p.duration || 300} ms`;
       case "gesture": return `${(p.points || []).length} 个轨迹点 · ${p.duration || 300} ms`;
       case "wait": return `等待 ${p.duration || 1000} ms`;
-      case "condition": return `${p.conditionKind === "text" ? "文字存在" : "图片存在"} · ${p.conditionValue || "未设置"}`;
+      case "condition": return `${p.conditionKind === "text" ? "文字存在" : "图片存在"} · ${p.conditionValue || "未设置"}${(p.combine || "single") === "single" && p.click ? " · 命中后点击" : ""}`;
       case "image": return `${p.asset || "未选择素材"} · ${p.onMatch === "click" ? `命中后点击${clickOffsetText(p)}` : "仅识别"}`;
       case "imageNearCenter": return `${p.asset || "未选择素材"} · 取离屏幕中心最近 · ${p.onMatch === "click" ? `命中后点击${clickOffsetText(p)}` : "仅识别"}`;
       case "text": return `查找「${p.text || "未填写"}」 · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
@@ -1330,7 +1330,7 @@
       }
       fields += numberField("轮间隔 ms", "interval", p.interval || 0);
     }
-    if (node.type === "condition") fields += conditionFields(p);
+    if (node.type === "condition") fields += conditionFields(p, true);
     if (node.type === "image" || node.type === "imageNearCenter") {
       fields += assetField(p.asset || "");
       fields += thresholdField("匹配阈值 %", "threshold", p.threshold);
@@ -1626,7 +1626,7 @@
     return `<p class="panel-sub field-note">${esc(text)}</p>`;
   }
 
-  function conditionFields(p) {
+  function conditionFields(p, allowClick = false) {
     const combined = ["all", "any"].includes(p.combine);
     const firstKind = p.conditionKind || "image";
     const secondKind = p.secondKind || "text";
@@ -1648,6 +1648,10 @@
       if (secondKind === "image") {
         html += thresholdField("第二项匹配阈值 %", "secondThreshold", p.secondThreshold);
       }
+    }
+    if (allowClick && !combined && (p.combine || "single") === "single") {
+      html += choiceField("命中后点击", "click", [["false", "不点击"], ["true", "点击命中位置"]], p.click ? "true" : "false");
+      if (p.click) html += fieldNote("发现该条件元素后会先点击它，再执行「如果」分支。");
     }
     return html;
   }

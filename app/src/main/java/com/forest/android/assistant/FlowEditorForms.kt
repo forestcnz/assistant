@@ -153,7 +153,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                     }
                     "repeat" -> RepeatParams(node)
                     "condition" -> {
-                        ParamSection("条件") { ConditionFields(node) }
+                        ParamSection("条件") { ConditionFields(node, allowClick = true) }
                         ParamSection("分支") {
                             val thenCount = node.optJSONArray("then")?.length() ?: 0
                             val elseCount = node.optJSONArray("else")?.length() ?: 0
@@ -512,7 +512,7 @@ private fun FlowEditorActivity.FailureField(
 }
 
 @Composable
-private fun FlowEditorActivity.ConditionFields(node: JSONObject) {
+private fun FlowEditorActivity.ConditionFields(node: JSONObject, allowClick: Boolean = false) {
     @Suppress("UNUSED_VARIABLE") val flowTick = LocalFlowVersion.current
     ConditionPart(node, "conditionKind", "conditionValue", "conditionThreshold", "检测内容")
     ChoiceRow(
@@ -521,6 +521,10 @@ private fun FlowEditorActivity.ConditionFields(node: JSONObject) {
         "single"
     )
     val combine = FlowModuleCatalog.properties(node).optString("combine", "single")
+    if (allowClick && combine == "single") {
+        BoolRow(node, "click", "命中后点击", false)
+        InfoNotice("开启后，发现该条件元素会先点击它，再执行「如果」分支。", compact = true)
+    }
     if (combine == "all" || combine == "any") {
         Text("第二项条件", fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = 2.dp))

@@ -79,7 +79,7 @@ object FlowModuleCatalog {
             }
             "condition" -> {
                 props.put("conditionKind", "image").put("conditionValue", "")
-                    .put("combine", "single")
+                    .put("combine", "single").put("click", false)
                 node.put("then", JSONArray())
                 node.put("else", JSONArray())
             }
@@ -183,7 +183,8 @@ object FlowModuleCatalog {
             "gesture" -> "${props.optJSONArray("points")?.length() ?: 0} 个轨迹点 · ${props.optInt("duration", 300)} ms"
             "wait" -> "${props.optInt("duration", 1000)} ms"
             "log" -> props.optString("text").ifBlank { "输出运行信息" }
-            "condition" -> conditionSummary(props)
+            "condition" -> conditionSummary(props) +
+                if (props.optString("combine", "single") == "single" && props.optBoolean("click", false)) " · 命中后点击" else ""
             "waitCondition" -> conditionSummary(props) + " · 超时 ${props.optInt("timeout", 10000)} ms"
             "image" -> imageLabel(props.optString("asset")) + " · " +
                 if (props.optString("onMatch", "recognize") == "click") "命中后点击" + clickOffsetSummary(props) else "仅识别"

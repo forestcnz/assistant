@@ -40,6 +40,60 @@ class FlowCompilerTest {
     }
 
     @Test
+    fun compilesSingleConditionClickBeforeThenBranch() {
+        val imageCondition = JSONObject().put("id", "cond_img").put("type", "condition")
+            .put("props", JSONObject().put("conditionKind", "image").put("conditionValue", "ok.png")
+                .put("conditionThreshold", 0.82).put("combine", "single").put("click", true))
+            .put("then", JSONArray().put(node("yes", "log", JSONObject().put("text", "if"))))
+            .put("else", JSONArray().put(node("no", "log", JSONObject().put("text", "else"))))
+        val textCondition = JSONObject().put("id", "cond_txt").put("type", "condition")
+            .put("props", JSONObject().put("conditionKind", "text").put("conditionValue", "确定")
+                .put("combine", "single").put("click", true))
+            .put("then", JSONArray())
+            .put("else", JSONArray())
+        val script = FlowCompiler.compile(document(imageCondition, textCondition))
+
+        assertTrue(script.contains(
+            "var __flow_cond_img_match = __flowImage(\"images/ok.png\", 0, 300, { threshold: 0.82 });"
+        ))
+        assertTrue(script.contains("if (__flow_cond_img_match) {"))
+        assertTrue(script.contains(
+            "if (!click(__flow_cond_img_match.x, __flow_cond_img_match.y)) console.warn('点击失败');"
+        ))
+        // 先点击命中的条件元素，再执行如果分支内步骤。
+        assertTrue(script.indexOf("click(__flow_cond_img_match.x") < script.indexOf("log(\"if\")"))
+        assertTrue(script.contains(
+            "var __flow_cond_txt_match = __flowText(\"确定\", { timeoutMs: 100, intervalMs: 50 });"
+        ))
+        assertTrue(script.contains(
+            "if (!click(__flow_cond_txt_match.centerX(), __flow_cond_txt_match.centerY())) console.warn('点击失败');"
+        ))
+    }
+
+    @Test
+    fun ignoresConditionClickUnlessCombinedAsSingle() {
+        val combined = JSONObject().put("id", "cond_all").put("type", "condition")
+            .put("props", JSONObject().put("conditionKind", "image").put("conditionValue", "a.png")
+                .put("conditionThreshold", 0.9).put("combine", "all").put("click", true)
+                .put("secondKind", "text").put("secondValue", "b"))
+            .put("then", JSONArray())
+            .put("else", JSONArray())
+        val disabled = JSONObject().put("id", "cond_off").put("type", "condition")
+            .put("props", JSONObject().put("conditionKind", "image").put("conditionValue", "c.png")
+                .put("conditionThreshold", 0.9).put("combine", "single").put("click", false))
+            .put("then", JSONArray())
+            .put("else", JSONArray())
+        val script = FlowCompiler.compile(document(combined, disabled))
+
+        assertTrue(!script.contains("__flow_cond_all_match"))
+        assertTrue(!script.contains("__flow_cond_off_match"))
+        assertTrue(script.contains(
+            "if ((!!__flowImage(\"images/a.png\", 0, 300, { threshold: 0.9 }) && !!__flowText(\"b\""
+        ))
+        assertTrue(script.contains("if (!!__flowImage(\"images/c.png\", 0, 300, { threshold: 0.9 })) {"))
+    }
+
+    @Test
     fun compilesNearCenterImageSearch() {
         val script = FlowCompiler.compile(document(
             node("center", "imageNearCenter", JSONObject()

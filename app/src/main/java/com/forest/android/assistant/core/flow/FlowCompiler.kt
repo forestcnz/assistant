@@ -492,11 +492,34 @@ function __flowMain() {
                     out.append(pad).append("}\n")
                 }
                 "condition" -> {
-                    out.append(pad).append("if (").append(condition(properties, templates)).append(") {\n")
-                    emitList(thenNodes ?: JSONArray(), out, childDepth + 1, loops, ids, templates, anchors)
-                    out.append(pad).append("} else {\n")
-                    emitList(elseNodes ?: JSONArray(), out, childDepth + 1, loops, ids, templates, anchors)
-                    out.append(pad).append("}\n")
+                    val clickSingle = properties.optString("combine", "single") == "single" &&
+                        properties.optBoolean("click", false)
+                    if (clickSingle) {
+                        // 单个条件开启点击时，复用本次命中的坐标先点击元素，再进入如果分支。
+                        val kind = properties.optString("conditionKind", "image")
+                        val matched = "${variable}_match"
+                        val matchExpression = conditionPartMatch(
+                            kind, properties.optString("conditionValue"),
+                            properties.optDouble("conditionThreshold", 0.9), templates
+                        )
+                        val x = if (kind == "image") "$matched.x" else "$matched.centerX()"
+                        val y = if (kind == "image") "$matched.y" else "$matched.centerY()"
+                        out.append(pad).append("var ").append(matched).append(" = ")
+                            .append(matchExpression).append(";\n")
+                        out.append(pad).append("if (").append(matched).append(") {\n")
+                        out.append(pad).append("    if (!click(").append(x).append(", ").append(y)
+                            .append(")) console.warn('点击失败');\n")
+                        emitList(thenNodes ?: JSONArray(), out, childDepth + 1, loops, ids, templates, anchors)
+                        out.append(pad).append("} else {\n")
+                        emitList(elseNodes ?: JSONArray(), out, childDepth + 1, loops, ids, templates, anchors)
+                        out.append(pad).append("}\n")
+                    } else {
+                        out.append(pad).append("if (").append(condition(properties, templates)).append(") {\n")
+                        emitList(thenNodes ?: JSONArray(), out, childDepth + 1, loops, ids, templates, anchors)
+                        out.append(pad).append("} else {\n")
+                        emitList(elseNodes ?: JSONArray(), out, childDepth + 1, loops, ids, templates, anchors)
+                        out.append(pad).append("}\n")
+                    }
                 }
                 "click", "swipe", "gesture" -> {
                     val command = when (type) {
@@ -1090,14 +1113,18 @@ function __flowMain() {
         }
     }
 
-    private fun conditionPart(kind: String, value: String, threshold: Double, templates: MutableSet<String>): String {
+    private fun conditionPart(kind: String, value: String, threshold: Double, templates: MutableSet<String>): String =
+        "!!${conditionPartMatch(kind, value, threshold, templates)}"
+
+    /** 返回命中的图片点或 OCR 文本项，供条件分支开启点击时直接复用坐标。 */
+    private fun conditionPartMatch(kind: String, value: String, threshold: Double, templates: MutableSet<String>): String {
         require(value.isNotBlank()) { "检测内容不能为空" }
         return when (kind) {
             "image" -> {
                 require(threshold.isFinite() && threshold in 0.0..1.0) { "找图阈值不合法" }
-                "!!__flowImage(${quoted(imagePath(value).also { templates.add(it) })}, 0, 300, { threshold: $threshold })"
+                "__flowImage(${quoted(imagePath(value).also { templates.add(it) })}, 0, 300, { threshold: $threshold })"
             }
-            "text" -> "!!__flowText(${quoted(value)}, { timeoutMs: 100, intervalMs: 50 })"
+            "text" -> "__flowText(${quoted(value)}, { timeoutMs: 100, intervalMs: 50 })"
             else -> error("未知检测方式")
         }
     }
