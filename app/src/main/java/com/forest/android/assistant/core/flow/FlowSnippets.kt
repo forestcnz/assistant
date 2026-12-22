@@ -135,7 +135,8 @@ object FlowSnippets {
         }
         val document = JSONObject(FlowCompiler.sourceFile(context, sourceName).readText())
         val mapping = FlowTemplateContent.copyImages(document, TaskManager.imagesDir(context, sourceName), TaskManager.imagesDir(context, target))
-        FlowTemplateContent.remapImages(document, mapping)
+        // 代码片段统一用顺序组包裹，插入后与当前流程原有步骤保持清晰的分组。
+        FlowTemplateContent.wrapInSequence(FlowTemplateContent.remapImages(document, mapping))
     }
 
     fun toJson(info: Info): JSONObject = JSONObject().put("id", info.id).put("name", info.name)

@@ -212,8 +212,8 @@ class FlowEditorActivity : ComponentActivity() {
                     expandPath(target.parentId)
                     refreshAssets()
                     firstId?.let {
+                        // 插入代码片段后停留在流程大纲，只定位新顺序组，不进入步骤参数编辑页。
                         draft.outlineFocusId = it
-                        draft.editingId = it
                     }
                 }
             }.onFailure { toast(it.message ?: "插入代码片段失败", long = true) }
@@ -746,7 +746,7 @@ class FlowEditorActivity : ComponentActivity() {
                     }
                 }
                 Text(
-                    "锚点、异常兜底只能放在主流程顶层；退出循环和进入下一轮只能放在循环内。不满足条件的模块会置灰；代码片段会整段插入当前位置。",
+                    "锚点、异常兜底只能放在主流程顶层；退出循环和进入下一轮只能放在循环内。不满足条件的模块会置灰；代码片段会用顺序组包裹后整段插入当前位置。",
                     fontSize = 8.5.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp)
                 )

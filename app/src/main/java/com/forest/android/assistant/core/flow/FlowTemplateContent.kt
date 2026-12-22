@@ -37,6 +37,21 @@ object FlowTemplateContent {
         return document
     }
 
+    /** 把待插入的代码片段节点包进一个顺序组；空片段保持为空，避免生成空容器。 */
+    fun wrapInSequence(document: JSONObject): JSONObject {
+        val nodes = document.optJSONArray("nodes") ?: return document
+        if (nodes.length() == 0) return document
+        val sequence = JSONObject()
+            .put("id", FlowDocument.newId())
+            .put("type", "sequence")
+            .put("title", "顺序组")
+            .put("enabled", true)
+            .put("props", JSONObject().put("failure", "skip"))
+            .put("children", nodes)
+        document.put("nodes", JSONArray().put(sequence))
+        return document
+    }
+
     /** 单独保存的 break / continue 可在插入循环后使用；用一层循环校验其余参数。 */
     fun preview(document: JSONObject): String {
         if (document.getJSONArray("nodes").length() == 0) return FlowCompiler.compile(document)

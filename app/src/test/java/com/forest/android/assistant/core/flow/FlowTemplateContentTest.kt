@@ -22,6 +22,20 @@ class FlowTemplateContentTest {
         assertTrue(FlowTemplateContent.preview(parsed).contains("function __flowMain()"))
     }
 
+    @Test fun wrapsSnippetNodesInSequenceGroup() {
+        val parsed = FlowTemplateContent.parse(document(image("a", "a.png"), image("b", "b.png")).toString())
+        val wrapped = FlowTemplateContent.wrapInSequence(parsed)
+        val nodes = wrapped.getJSONArray("nodes")
+        assertEquals(1, nodes.length())
+        val group = nodes.getJSONObject(0)
+        assertEquals("sequence", group.getString("type"))
+        assertEquals("顺序组", group.getString("title"))
+        assertEquals(2, group.getJSONArray("children").length())
+
+        val empty = FlowTemplateContent.wrapInSequence(FlowTemplateContent.parse(document().toString()))
+        assertEquals(0, empty.getJSONArray("nodes").length())
+    }
+
     @Test fun acceptsNestedStepsAndLoopControlFragments() {
         val node = JSONObject().put("id", "break1").put("type", "break")
         val parsed = FlowTemplateContent.parse(document(node).toString())

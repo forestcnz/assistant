@@ -2002,8 +2002,12 @@
       pushFlowUndoSnapshot();
       list.splice(Math.min(target.index, list.length), 0, ...nodes);
       if (target.parentId) expanded.add(target.parentId);
-      nodes.forEach(node => expanded.add(node.id));
-      selectedId = nodes[0].id;
+      // 展开新插入的顺序组及其中步骤，便于直接在画布查看；插入后不自动打开步骤参数编辑。
+      nodes.forEach(node => {
+        expanded.add(node.id);
+        (node.children || []).forEach(child => expanded.add(child.id));
+      });
+      selectedId = null;
       // 片段素材已复制到当前任务/模板，清空缓存后缩略图会重新读取新素材。
       assets = null;
       setDirty(true);
