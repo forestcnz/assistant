@@ -51,6 +51,7 @@ import androidx.core.net.toUri
 import com.forest.android.assistant.BuildConfig
 import com.forest.android.assistant.R
 import com.forest.android.assistant.core.market.MARKET_REPO
+import com.forest.android.assistant.core.market.MarketDataSource
 import com.forest.android.assistant.core.market.MarketRelease
 import com.forest.android.assistant.core.market.MarketRepository
 import com.forest.android.assistant.core.market.MarketSource
@@ -81,6 +82,7 @@ internal fun ScriptMarket(
     val session = remember(owner) { ViewModelProvider(owner)[MarketImportSession::class.java] }
     val scope = session.viewModelScope
     var catalog by remember { mutableStateOf<List<MarketRelease>?>(null) }
+    var marketSources by remember { mutableStateOf<List<MarketDataSource>>(emptyList()) }
     var refresh by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -144,7 +146,9 @@ internal fun ScriptMarket(
         loading = true
         loadError = null
         try {
-            catalog = repository.load()
+            val result = repository.loadWithSources()
+            catalog = result.releases
+            marketSources = result.sources
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -234,19 +238,24 @@ internal fun ScriptMarket(
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                listOf("全部", "按应用", "通用").forEachIndexed { index, label ->
-                    // 选中分类使用深蓝灰底白字，与设计稿的筛选胶囊一致。
-                    val active = filter == index
-                    Box(Modifier.heightIn(min = 30.dp).clip(RoundedCornerShape(50))
-                        .background(if (active) Color(AppPalette.INVERSE_SURFACE) else MaterialTheme.colorScheme.surface)
-                        .border(1.dp, if (active) Color(AppPalette.INVERSE_SURFACE) else MaterialTheme.colorScheme.outlineVariant,
-                            RoundedCornerShape(50))
-                        .clickable(enabled = !importing) { filter = index }
-                        .padding(horizontal = 14.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-                        Text(label, fontSize = 11.sp, lineHeight = 16.sp, color = if (active) Color.White else Color(AppPalette.ON_SURFACE_VARIANT))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    listOf("全部", "按应用", "通用").forEachIndexed { index, label ->
+                        // 选中分类使用深蓝灰底白字，与设计稿的筛选胶囊一致。
+                        val active = filter == index
+                        Box(Modifier.heightIn(min = 30.dp).clip(RoundedCornerShape(50))
+                            .background(if (active) Color(AppPalette.INVERSE_SURFACE) else MaterialTheme.colorScheme.surface)
+                            .border(1.dp, if (active) Color(AppPalette.INVERSE_SURFACE) else MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(50))
+                            .clickable(enabled = !importing) { filter = index }
+                            .padding(horizontal = 14.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                            Text(label, fontSize = 11.sp, lineHeight = 16.sp, color = if (active) Color.White else Color(AppPalette.ON_SURFACE_VARIANT))
+                        }
                     }
                 }
+                // 列表来源优先展示 CNB 镜像，其余情况显示 GitHub。
+                val shownSource = marketSources.firstOrNull { it == MarketDataSource.CNB } ?: marketSources.firstOrNull()
+                shownSource?.let { StatusBadge(it.displayName) }
             }
             if (batchMode) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -373,6 +382,7 @@ internal fun ScriptMarket(
             StatusBadge(release.targetApp ?: "通用")
             if (release.capabilities.isNotEmpty()) StatusBadge(release.capabilities.first())
             StatusBadge("需更新助手".takeIf { !compatible } ?: "可导入")
+            StatusBadge(release.primarySource.displayName)
         }
         MarketSection("脚本介绍", release.description)
         MarketSection("使用步骤", release.usage)

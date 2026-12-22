@@ -107,7 +107,7 @@ internal class UpdateDownloads(
             require(!json.has("patchUrl"))
             UpdateDownload(name, update, id)
         } catch (_: Exception) {
-            prefs.edit().remove("download").apply()
+            prefs.edit().remove("download").remove(KEY_DOWNLOAD_SOURCE).apply()
             if (fileNamePattern.matches(name)) removeFiles(id, name)
             null
         }
@@ -124,8 +124,17 @@ internal class UpdateDownloads(
 
     private fun save(download: UpdateDownload) {
         val json = JSONObject().put("fileName", download.fileName).put("manifest", download.manifest.toJson())
-        check(prefs.edit().putString("download", json.toString()).commit()) { "无法保存下载记录" }
+        // 新下载或替换下载记录时清空上一次的下载源展示。
+        check(prefs.edit().putString("download", json.toString()).remove(KEY_DOWNLOAD_SOURCE).commit()) { "无法保存下载记录" }
     }
+
+    /** 记录 Worker 当前实际使用的下载源，供界面轮询显示。 */
+    fun setDownloadSource(source: String?) {
+        if (source == null) prefs.edit().remove(KEY_DOWNLOAD_SOURCE).apply()
+        else prefs.edit().putString(KEY_DOWNLOAD_SOURCE, source).apply()
+    }
+
+    fun downloadSource(): String? = prefs.getString(KEY_DOWNLOAD_SOURCE, null)
 
     suspend fun enqueue(download: UpdateDownload) {
         val request = OneTimeWorkRequestBuilder<UpdateDownloadWorker>()
@@ -182,7 +191,7 @@ internal class UpdateDownloads(
     }
 
     suspend fun clear(download: UpdateDownload) {
-        prefs.edit().remove("download").commit()
+        prefs.edit().remove("download").remove(KEY_DOWNLOAD_SOURCE).commit()
         discard(download)
     }
 
@@ -257,6 +266,7 @@ internal class UpdateDownloads(
     private fun ByteArray.hex(): String = joinToString("") { "%02x".format(it) }
 
     private companion object {
+        const val KEY_DOWNLOAD_SOURCE = "download_source"
         val fileNamePattern = Regex("[0-9a-f-]{36}\\.apk")
     }
 }

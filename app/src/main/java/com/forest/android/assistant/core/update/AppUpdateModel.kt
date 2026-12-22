@@ -34,6 +34,9 @@ internal data class AppUpdateState(
     val downloadPhase: DownloadPhase = DownloadPhase.IDLE,
     val receivedBytes: Long = 0,
     val downloadSizeBytes: Long = 0,
+    val downloadSource: String? = null,
+    // 最近一次成功获取更新清单的数据源，尚未开始下载时用于展示来源。
+    val manifestSource: String? = null,
 )
 
 internal class AppUpdateModel(application: Application) : AndroidViewModel(application) {
@@ -63,6 +66,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                 }
             }
             currentDownload = saved
+            val savedSource = if (saved == null) null else withContext(Dispatchers.IO) { downloads.downloadSource() }
             mutableState.update {
                 it.copy(
                     currentVersion = installed.versionName ?: BuildConfig.VERSION_NAME,
@@ -70,6 +74,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                     availableUpdate = saved?.manifest,
                     downloadPhase = if (saved == null) DownloadPhase.IDLE else DownloadPhase.DOWNLOADING,
                     downloadSizeBytes = saved?.sizeBytes ?: 0,
+                    downloadSource = savedSource,
                 )
             }
         }
@@ -90,7 +95,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
         prefs.edit().putLong("last_check", now).apply()
         mutableState.update { it.copy(checking = true, notice = null) }
         viewModelScope.launch {
-            val manifest = try {
+            val checked = try {
                 repository.check()
             } catch (error: CancellationException) {
                 throw error
@@ -101,9 +106,11 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                     is IOException -> error.message?.take(100) ?: "网络请求失败"
                     else -> "更新清单无效"
                 }
-                mutableState.update { it.copy(checking = false, availableUpdate = null, notice = "检查更新失败：$message") }
+                mutableState.update { it.copy(checking = false, availableUpdate = null, manifestSource = null,
+                    notice = "检查更新失败：$message") }
                 return@launch
             }
+            val manifest = checked.manifest
             val notice = when {
                 manifest.versionCode <= installedCode -> "已是最新版本"
                 manifest.minSdk > Build.VERSION.SDK_INT -> "新版需要 Android API ${manifest.minSdk} 或更高版本"
@@ -111,7 +118,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
             }
             val latest = manifest.takeIf { notice == null }
             mutableState.update {
-                it.copy(checking = false, availableUpdate = latest, notice = notice)
+                it.copy(checking = false, availableUpdate = latest, manifestSource = checked.source, notice = notice)
             }
         }
     }
@@ -126,7 +133,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                 val current = state.value
                 if (current.checking || current.downloadPhase != DownloadPhase.IDLE) return@withLock
                 val manifest = current.availableUpdate ?: return@withLock
-                showDownload(DownloadPhase.STARTING)
+                showDownload(DownloadPhase.STARTING, source = null)
                 try {
                     val download = withContext(Dispatchers.IO) {
                         downloads.start(manifest)
@@ -183,7 +190,7 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                 withContext(Dispatchers.IO) { downloads.clear(download) }
                 currentDownload = null
                 val notice = if (state.value.downloadPhase == DownloadPhase.READY) "已删除安装包" else "已取消下载"
-                showDownload(DownloadPhase.IDLE, notice)
+                showDownload(DownloadPhase.IDLE, notice, source = null)
             }
         }
     }
@@ -198,8 +205,8 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
             val download = currentDownload ?: return
             val phase = state.value.downloadPhase
             if (phase != DownloadPhase.DOWNLOADING && (phase != DownloadPhase.INTERRUPTED || download.legacyId == null)) return
-            val progress = try {
-                withContext(Dispatchers.IO) { downloads.status(download) }
+            val (progress, source) = try {
+                withContext(Dispatchers.IO) { downloads.status(download) to downloads.downloadSource() }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -209,9 +216,9 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
             when (progress.status) {
                 DownloadStatus.COMPLETE -> {
                     try {
-                        showDownload(DownloadPhase.VERIFYING)
+                        showDownload(DownloadPhase.VERIFYING, source = source)
                         withContext(Dispatchers.IO) { downloads.verifiedApk(download) }
-                        showDownload(DownloadPhase.READY)
+                        showDownload(DownloadPhase.READY, source = source)
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -223,9 +230,9 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
                         progress.assetMissing -> "安装包暂不可用"
                         else -> progress.message ?: "下载中断，可立即重试"
                     }
-                    showDownload(DownloadPhase.INTERRUPTED, message, progress.received)
+                    showDownload(DownloadPhase.INTERRUPTED, message, progress.received, source = source)
                 }
-                DownloadStatus.ACTIVE -> showDownload(DownloadPhase.DOWNLOADING, receivedBytes = progress.received)
+                DownloadStatus.ACTIVE -> showDownload(DownloadPhase.DOWNLOADING, receivedBytes = progress.received, source = source)
             }
         }
     }
@@ -253,13 +260,18 @@ internal class AppUpdateModel(application: Application) : AndroidViewModel(appli
     private suspend fun failDownload(download: UpdateDownload, reason: String) {
         withContext(Dispatchers.IO) { downloads.clear(download) }
         currentDownload = null
-        showDownload(DownloadPhase.IDLE, reason)
+        showDownload(DownloadPhase.IDLE, reason, source = null)
     }
 
-    private fun showDownload(phase: DownloadPhase, notice: String? = null, receivedBytes: Long = 0) {
+    private fun showDownload(
+        phase: DownloadPhase,
+        notice: String? = null,
+        receivedBytes: Long = 0,
+        source: String? = mutableState.value.downloadSource,
+    ) {
         mutableState.update {
             it.copy(downloadPhase = phase, receivedBytes = receivedBytes, notice = notice,
-                downloadSizeBytes = currentDownload?.sizeBytes ?: 0)
+                downloadSizeBytes = currentDownload?.sizeBytes ?: 0, downloadSource = source)
         }
     }
 

@@ -452,11 +452,19 @@ fun InfoNotice(text: String, warning: Boolean = false, error: Boolean = false, c
 
 /** 内容块和统计条复用于运行结果、更新、录制摘要等状态页。 */
 @Composable
-fun ContentBlock(title: String, compact: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+fun ContentBlock(
+    title: String,
+    compact: Boolean = false,
+    trailing: @Composable (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
     SectionCard {
         Column(Modifier.padding(if (compact) 12.dp else 17.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                trailing?.invoke()
+            }
             content()
         }
     }

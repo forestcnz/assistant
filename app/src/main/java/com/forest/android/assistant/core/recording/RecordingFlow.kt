@@ -32,7 +32,7 @@ object RecordingFlow {
             val point = step.points.first()
             when (step.kind) {
                 RecordedOperation.Kind.CLICK, RecordedOperation.Kind.LONG_PRESS -> {
-                    val title = if (step.kind == RecordedOperation.Kind.LONG_PRESS) "长按" else "点击"
+                    val title = "第${number}步 " + if (step.kind == RecordedOperation.Kind.LONG_PRESS) "长按" else "点击"
                     val duration = step.durationMs.coerceIn(1, 60_000)
                     val hasImage = step.image != null && step.crop != null
                     // 图片模式只在点击/长按时通过找图定位；记录坐标时仍按坐标执行。
@@ -94,7 +94,7 @@ object RecordingFlow {
                             .put("endY", end.y)
                             .put("duration", duration)
                             .put("failure", "skip")
-                        nodes.put(node("record_${number}_action", "swipe", "滑动", props))
+                        nodes.put(node("record_${number}_action", "swipe", "第${number}步 滑动", props))
                     } else {
                         // 多段折线滑动保留完整轨迹，使用与脚本 gesture API 对应的流程模块。
                         val points = JSONArray()
@@ -103,7 +103,7 @@ object RecordingFlow {
                             .put("points", points)
                             .put("duration", duration)
                             .put("failure", "skip")
-                        nodes.put(node("record_${number}_action", "gesture", "滑动", props))
+                        nodes.put(node("record_${number}_action", "gesture", "第${number}步 滑动", props))
                     }
                 }
             }

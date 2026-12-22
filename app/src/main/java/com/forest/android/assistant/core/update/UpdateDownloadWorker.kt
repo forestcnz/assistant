@@ -37,7 +37,9 @@ internal class UpdateDownloadWorker(context: Context, params: WorkerParameters) 
             }
             try {
                 val directory = downloads.updateDirectory()
-                val transfer = UpdateTransfer(directory, download)
+                val transfer = UpdateTransfer(directory, download, onSource = { source ->
+                    downloads.setDownloadSource(updateSourceName(source))
+                })
                 val notification = showNotification(download)
                 try {
                     transfer.run { ensureActive() }
@@ -90,6 +92,7 @@ internal class UpdateTransfer(
     directory: File,
     private val download: UpdateDownload,
     private val openConnection: (URI) -> HttpsURLConnection = { it.toURL().openConnection() as HttpsURLConnection },
+    private val onSource: (String) -> Unit = {},
 ) {
     private val target = File(directory, download.payloadName)
     private val partial = File(directory, download.partialName)
@@ -102,6 +105,8 @@ internal class UpdateTransfer(
         val sources = preferFastestSource(download.urls, checkActive)
         var lastError: Exception? = null
         for (source in sources) {
+            // 在实际开始下载前上报当前源，供界面显示并随源切换更新。
+            onSource(source)
             val size = download.sizeBytes
             val existing = partial.length()
             val etag = if (existing in 1 until size && validator.isFile) validator.readText().takeIf(::strongEtag) else null

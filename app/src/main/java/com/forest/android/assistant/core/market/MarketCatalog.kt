@@ -17,16 +17,19 @@ internal enum class MarketDataSource(
     val repo: String,
     val releases: String,
     val downloadHosts: Set<String>,
+    val displayName: String,
 ) {
     GITHUB(
         MARKET_REPO,
         MARKET_RELEASES,
         setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"),
+        "GitHub",
     ),
     CNB(
         MARKET_CNB_REPO,
         "$MARKET_CNB_REPO/-/releases",
         setOf("cnb.cool"),
+        "CNB",
     );
 
     val catalogUrl: String get() = "$releases/latest/download/catalog.json"
@@ -34,6 +37,12 @@ internal enum class MarketDataSource(
     fun zipUrl(revision: String, scriptId: String): String =
         "$releases/download/market-$revision/$scriptId.zip"
 }
+
+/** 一次市场加载合并后的目录与成功响应的数据源。 */
+internal data class MarketCatalogResult(
+    val releases: List<MarketRelease>,
+    val sources: List<MarketDataSource>,
+)
 
 internal data class MarketSource(val scriptId: String) {
     fun toJson(): JSONObject = JSONObject().put("scriptId", scriptId)
@@ -71,6 +80,9 @@ internal data class MarketRelease(
     val dataSource: MarketDataSource = MarketDataSource.GITHUB,
     val downloadSources: List<MarketDataSource> = listOf(dataSource),
 ) {
+    val primarySource: MarketDataSource
+        get() = downloadSources.firstOrNull() ?: dataSource
+
     val downloadUrls: List<String>
         get() = downloadSources.ifEmpty { listOf(dataSource) }.distinct()
             .map { it.zipUrl(revision, source.scriptId) }

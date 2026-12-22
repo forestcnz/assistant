@@ -42,6 +42,7 @@ internal fun AppUpdatePage(
     val phase = state.downloadPhase
     val downloading = phase == DownloadPhase.DOWNLOADING
     val interrupted = phase == DownloadPhase.INTERRUPTED
+    val source = state.downloadSource ?: state.manifestSource
     val showProgress = downloading || interrupted
     val progress = if (showProgress) {
         (state.receivedBytes.toDouble() / state.downloadSizeBytes.coerceAtLeast(1L)).toFloat().coerceIn(0f, 1f)
@@ -92,7 +93,7 @@ internal fun AppUpdatePage(
             state.checking -> "检查新版本"
             update != null -> "新版本 ${update.versionName}"
             else -> "版本状态"
-        }) {
+        }, trailing = { source?.let { StatusBadge(it) } }) {
             Text(status.ifBlank { "点击检查更新，获取最新正式版本。" }, fontSize = 12.sp, lineHeight = 21.sp)
             if (state.checking || phase in listOf(DownloadPhase.STARTING, DownloadPhase.VERIFYING)) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }

@@ -70,6 +70,7 @@ class UpdateTransferTest {
             listOf(update.manifest.apkUrl, "$CNB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk"),
             update.urls,
         )
+        val reported = mutableListOf<String>()
         UpdateTransfer(folder.root, update, openConnection = { uri ->
             val url = uri.toURL()
             connection(url) { request ->
@@ -83,13 +84,15 @@ class UpdateTransferTest {
                     else -> FakeResponse(500)
                 }
             }
-        }).run {}
+        }, onSource = { reported += it }).run {}
         assertEquals("abcdefgh", file(update).readText())
+        assertEquals(listOf(update.urls[1]), reported)
     }
 
     @Test
     fun fallsBackToPrimarySourceWhenMirrorDownloadFails() {
         val update = mirroredDownload("fallback.apk")
+        val reported = mutableListOf<String>()
         UpdateTransfer(folder.root, update, openConnection = { uri ->
             val url = uri.toURL()
             connection(url) { request ->
@@ -103,8 +106,9 @@ class UpdateTransferTest {
                     else -> FakeResponse(500)
                 }
             }
-        }).run {}
+        }, onSource = { reported += it }).run {}
         assertEquals("12345678", file(update).readText())
+        assertEquals(listOf(update.urls[1], update.urls[0]), reported)
     }
 
     private fun mirroredDownload(name: String) = UpdateDownload(name, UpdateManifest(

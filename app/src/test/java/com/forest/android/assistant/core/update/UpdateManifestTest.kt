@@ -31,6 +31,14 @@ class UpdateManifestTest {
     }
 
     @Test
+    fun sourceNamesMatchDownloadHosts() {
+        assertEquals("GitHub", updateSourceName("$GITHUB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk"))
+        assertEquals("CNB", updateSourceName("$CNB_RELEASES/download/v0.1.7/assistant-v0.1.7-release.apk"))
+        assertEquals("CNB", updateSourceName("https://asset.cnb.cool/update.apk"))
+        assertEquals("example.com", updateSourceName("https://example.com/update.apk"))
+    }
+
+    @Test
     fun parserIgnoresNotesInPreviouslyPublishedManifests() {
         val update = manifest()
         assertEquals(update, UpdateManifest.parse(update.toJson().put("notes", "- fix: internal release work")))

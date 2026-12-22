@@ -1,6 +1,7 @@
 package com.forest.android.assistant.core.update
 
 import org.json.JSONObject
+import java.net.URI
 
 private val versionPattern = Regex("[0-9]+\\.[0-9]+\\.[0-9]+")
 private val sha256Pattern = Regex("[0-9a-f]{64}")
@@ -11,6 +12,17 @@ internal const val CNB_RELEASES = "https://cnb.cool/forestcnz/assistant/-/releas
 // 由已校验的 GitHub Release 下载地址推导 CNB 镜像地址，非本仓库地址不返回镜像。
 internal fun mirrorUpdateUrl(url: String): String? =
     if (url.startsWith("$GITHUB_RELEASES/")) CNB_RELEASES + url.removePrefix(GITHUB_RELEASES) else null
+
+/** 将更新下载地址转换为界面展示的下载源名称。 */
+internal fun updateSourceName(url: String): String {
+    val host = runCatching { URI(url).host }.getOrNull()?.lowercase() ?: return "未知"
+    return when {
+        host == "cnb.cool" || host.endsWith(".cnb.cool") -> "CNB"
+        host == "github.com" || host == "release-assets.githubusercontent.com" ||
+            host == "objects.githubusercontent.com" -> "GitHub"
+        else -> host
+    }
+}
 
 internal data class UpdateManifest(
     val versionCode: Long,

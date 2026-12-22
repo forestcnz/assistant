@@ -21,11 +21,18 @@ import java.net.URI
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
-/** 下载字节和阶段来自实际操作，回调在 IO 线程，界面负责切回主线程。 */
-internal data class MarketImportProgress(val phase: String, val receivedBytes: Long = 0, val totalBytes: Long = 0)
+/** 下载字节和阶段来自实际操作，回调在 IO 线程，界面负责切回主线程；source 为当前实际下载源名称。 */
+internal data class MarketImportProgress(
+    val phase: String,
+    val receivedBytes: Long = 0,
+    val totalBytes: Long = 0,
+    val source: String? = null,
+)
 
 internal class MarketRepository(private val context: Context) {
-    suspend fun load(fresh: Boolean = false): List<MarketRelease> = withContext(Dispatchers.IO) {
+    suspend fun load(fresh: Boolean = false): List<MarketRelease> = loadWithSources(fresh).releases
+
+    suspend fun loadWithSources(fresh: Boolean = false): MarketCatalogResult = withContext(Dispatchers.IO) {
         // 并发读取所有数据源；单个镜像不可用时仍使用其余目录，全部失败才提示网络错误。
         val outcomes = coroutineScope {
             MarketDataSource.entries.map { source ->
@@ -44,7 +51,7 @@ internal class MarketRepository(private val context: Context) {
         if (catalogs.isEmpty()) {
             throw outcomes.firstNotNullOfOrNull { it.second.exceptionOrNull() } ?: IOException("暂时无法连接脚本市场")
         }
-        MarketCatalog.merge(catalogs)
+        MarketCatalogResult(MarketCatalog.merge(catalogs), catalogs.map { it.first })
     }
 
     private fun loadSource(source: MarketDataSource, fresh: Boolean): List<MarketRelease> {
@@ -84,9 +91,10 @@ internal class MarketRepository(private val context: Context) {
         val job = currentCoroutineContext()
         try {
             var lastError: Exception? = null
-            for (url in current.downloadUrls) {
+            val sources = current.downloadSources.ifEmpty { listOf(current.dataSource) }.distinct()
+            for (source in sources) {
                 try {
-                    downloadAndVerify(job, url, archive, release, onProgress)
+                    downloadAndVerify(job, source, archive, release, onProgress)
                     lastError = null
                     break
                 } catch (error: CancellationException) {
@@ -107,7 +115,7 @@ internal class MarketRepository(private val context: Context) {
 
     private fun downloadAndVerify(
         job: CoroutineContext,
-        url: String,
+        source: MarketDataSource,
         archive: File,
         release: MarketRelease,
         onProgress: (MarketImportProgress) -> Unit,
@@ -115,7 +123,8 @@ internal class MarketRepository(private val context: Context) {
         val digest = MessageDigest.getInstance("SHA-256")
         var size = 0L
         var lastReported = 0L
-        onProgress(MarketImportProgress("正在下载", 0, release.sizeBytes))
+        val url = source.zipUrl(release.revision, release.source.scriptId)
+        onProgress(MarketImportProgress("正在下载", 0, release.sizeBytes, source.displayName))
         download(url) { input ->
             archive.outputStream().buffered().use { output ->
                 val buffer = ByteArray(8192)
@@ -129,12 +138,12 @@ internal class MarketRepository(private val context: Context) {
                     output.write(buffer, 0, count)
                     if (size - lastReported >= 64 * 1024 || size == release.sizeBytes) {
                         lastReported = size
-                        onProgress(MarketImportProgress("正在下载", size, release.sizeBytes))
+                        onProgress(MarketImportProgress("正在下载", size, release.sizeBytes, source.displayName))
                     }
                 }
             }
         }
-        onProgress(MarketImportProgress("校验文件", size, release.sizeBytes))
+        onProgress(MarketImportProgress("校验文件", size, release.sizeBytes, source.displayName))
         val sha = digest.digest().joinToString("") { "%02x".format(it) }
         require(size == release.sizeBytes && sha == release.sha256) { "文件校验失败，请刷新市场后重试" }
     }

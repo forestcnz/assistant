@@ -16,16 +16,20 @@ private val manifestUrls = listOf(
     "$CNB_RELEASES/latest/download/update.json",
 )
 
+internal data class CheckedUpdate(val manifest: UpdateManifest, val source: String)
+
 internal class UpdateRepository {
-    suspend fun check(): UpdateManifest = withContext(Dispatchers.IO) {
+    suspend fun check(): CheckedUpdate = withContext(Dispatchers.IO) {
         // GitHub 与 CNB 清单并行请求，先成功解析的源胜出，避免较慢或不可达的源拖住检查。
         val executor = Executors.newFixedThreadPool(manifestUrls.size) { runnable ->
             Thread(runnable, "update-manifest").apply { isDaemon = true }
         }
         try {
-            val completion = ExecutorCompletionService<UpdateManifest>(executor)
+            val completion = ExecutorCompletionService<CheckedUpdate>(executor)
             manifestUrls.forEach { address ->
-                completion.submit { UpdateManifest.parse(readJson(address)) }
+                completion.submit {
+                    CheckedUpdate(UpdateManifest.parse(readJson(address)), updateSourceName(address))
+                }
             }
             var lastError: Exception? = null
             repeat(manifestUrls.size) {
