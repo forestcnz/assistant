@@ -28,7 +28,7 @@ internal enum class MarketDataSource(
     CNB(
         MARKET_CNB_REPO,
         "$MARKET_CNB_REPO/-/releases",
-        setOf("cnb.cool"),
+        setOf("cnb.cool", "asset.cnb.cool"),
         "CNB",
     );
 

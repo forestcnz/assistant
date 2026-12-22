@@ -53,6 +53,8 @@ class MarketImportTest {
             release.downloadUrl
         )
         assertEquals(listOf(release.downloadUrl), release.downloadUrls)
+        // CNB Release 下载会重定向到静态资源域名，必须加入允许的下载主机。
+        assertTrue("asset.cnb.cool" in MarketDataSource.CNB.downloadHosts)
         assertEquals(
             "/forestcnz/assistant-scripts/tree/${"a".repeat(40)}/scripts/通用/流程演示",
             java.net.URI(release.sourceUrl).path
