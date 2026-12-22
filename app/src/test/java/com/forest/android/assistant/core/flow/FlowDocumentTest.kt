@@ -188,10 +188,14 @@ class FlowDocumentTest {
         val document = FlowDocument.parse(document())
         val click = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("click"))
         val repeat = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("repeat:count"))
+        val toast = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("toastLog"))
+        document.insert(null, "children", 0, toast)
         document.insert(null, "children", 0, repeat)
         document.insert(repeat.getString("id"), "children", 0, click)
-        assertEquals(2, document.stepCount())
+        assertEquals(3, document.stepCount())
         document.validate()
-        assertTrue(FlowCompiler.compile(document.json).contains("click(960, 540, 50)"))
+        val script = FlowCompiler.compile(document.json)
+        assertTrue(script.contains("click(960, 540, 50)"))
+        assertTrue(script.contains("toastLog(\"流程运行完成\");"))
     }
 }

@@ -148,6 +148,10 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                         TextField(node, "text", "日志内容", hint = "运行时会输出到日志面板")
                         ChoiceRow(node, "level", "日志等级", listOf("info" to "信息", "warn" to "警告", "error" to "错误"), "info")
                     }
+                    "toastLog" -> ParamSection("弹窗提示") {
+                        TextField(node, "text", "提示内容", hint = "运行时会显示系统短提示并写入日志")
+                        InfoNotice("短提示不会阻塞任务，消失后继续执行后续步骤。", compact = true)
+                    }
                     "sequence" -> ParamSection("顺序组") {
                         InfoNotice("顺序组本身没有运行参数。返回大纲后，在组内添加、移动步骤即可。", compact = true)
                     }

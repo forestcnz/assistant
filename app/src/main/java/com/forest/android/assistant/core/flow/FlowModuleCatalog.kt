@@ -28,6 +28,7 @@ object FlowModuleCatalog {
         Definition("repeatClick", "repeatClick", null, "连续点击", "同一位置点击多次", Category.COMMON),
         Definition("wait", "wait", null, "等待", "停留指定时间", Category.COMMON),
         Definition("log", "log", null, "记录日志", "输出运行信息", Category.COMMON),
+        Definition("toastLog", "toastLog", null, "弹窗提示", "屏幕显示短提示", Category.COMMON),
 
         Definition("sequence", "sequence", null, "顺序组", "整组按序执行", Category.CONTROL, true),
         Definition("repeat:count", "repeat", "count", "固定循环", "重复指定次数", Category.CONTROL, true),
@@ -72,6 +73,7 @@ object FlowModuleCatalog {
                 .put("interval", 300).put("jitter", 0).put("duration", 50)
             "wait" -> props.put("duration", 1000)
             "log" -> props.put("text", "流程运行完成").put("level", "info")
+            "toastLog" -> props.put("text", "流程运行完成")
             "sequence" -> node.put("children", JSONArray())
             "repeat" -> {
                 props.put("mode", definition.mode ?: "count").put("count", 5).put("interval", 300)
@@ -183,6 +185,7 @@ object FlowModuleCatalog {
             "gesture" -> "${props.optJSONArray("points")?.length() ?: 0} 个轨迹点 · ${props.optInt("duration", 300)} ms"
             "wait" -> "${props.optInt("duration", 1000)} ms"
             "log" -> props.optString("text").ifBlank { "输出运行信息" }
+            "toastLog" -> props.optString("text").ifBlank { "弹窗提示" }
             "condition" -> conditionSummary(props) +
                 if (props.optString("combine", "single") == "single" && props.optBoolean("click", false)) " · 命中后点击" else ""
             "waitCondition" -> conditionSummary(props) + " · 超时 ${props.optInt("timeout", 10000)} ms"
@@ -228,7 +231,7 @@ object FlowModuleCatalog {
 
     /** 原生编辑器当前完整支持的参数模块。 */
     fun supported(type: String): Boolean = type in setOf(
-        "click", "swipe", "wait", "log", "repeatClick", "sequence", "repeat", "condition",
+        "click", "swipe", "wait", "log", "toastLog", "repeatClick", "sequence", "repeat", "condition",
         "break", "continue", "endRound", "stop", "anchor", "onError",
         "image", "imageNearCenter", "text", "waitCondition", "waitImageAppear", "waitImageGone", "waitClick", "multiImage"
     )

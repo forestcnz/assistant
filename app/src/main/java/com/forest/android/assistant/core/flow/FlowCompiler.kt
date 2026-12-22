@@ -557,6 +557,7 @@ function __flowMain() {
                 }
                 "wait" -> out.append(pad).append("sleep(${number(properties, "duration", 1000)});\n")
                 "log" -> out.append(pad).append("log(${quoted(properties.optString("text"))});\n")
+                "toastLog" -> out.append(pad).append("toastLog(${quoted(properties.optString("text"))});\n")
                 "image", "imageNearCenter", "text" -> {
                     val expression = when (type) {
                         "image" -> imageSearch(properties, templates)

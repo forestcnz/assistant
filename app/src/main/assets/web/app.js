@@ -46,7 +46,8 @@
       ["gesture", "轨迹手势", "按轨迹点滑动"],
       ["repeatClick", "连续点击", "同一位置点多次"],
       ["wait", "等待", "设置停留时间"],
-      ["log", "记录日志", "输出运行信息"]
+      ["log", "记录日志", "输出运行信息"],
+      ["toastLog", "弹窗提示", "屏幕显示短提示"]
     ],
     control: [
       ["sequence", "顺序组", "整组按序执行"],
@@ -686,6 +687,7 @@
     if (type === "gesture") Object.assign(node.props, { points: [[960, 800], [960, 300]], duration: 300 });
     if (type === "wait") node.props.duration = 1000;
     if (type === "log") Object.assign(node.props, { text: "流程运行完成", level: "info" });
+    if (type === "toastLog") node.props.text = "流程运行完成";
     if (type === "repeat") {
       Object.assign(node.props, { mode: forcedMode || "count", count: 5, interval: 300 });
       node.children = [];
@@ -849,6 +851,7 @@
         ? `出错时执行 ${(node.children || []).length} 个步骤后重跑 ${p.retries ?? 1} 次`
         : `出错时执行 ${(node.children || []).length} 个步骤后停止`;
       case "log": return p.text || "记录日志";
+      case "toastLog": return p.text || "弹窗提示";
       case "stop": return "停止当前任务与剩余队列";
       case "continue": return "跳过本轮余下步骤";
       case "break": return "退出最近一层循环";
@@ -897,7 +900,7 @@
   }
 
   function nodeSymbol(type) {
-    return ({ click: "⌖", swipe: "↗", gesture: "〰", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", imageNearCenter: "◎", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", multiImage: "▦", sequence: "≡", log: "≡", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
+    return ({ click: "⌖", swipe: "↗", gesture: "〰", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", imageNearCenter: "◎", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", multiImage: "▦", sequence: "≡", log: "≡", toastLog: "💬", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
   }
 
   function listAt(parentId, slot) {
@@ -1314,6 +1317,10 @@
     if (node.type === "log") {
       fields += textField("日志内容", "text", p.text || "");
       fields += choiceField("日志等级", "level", [["info", "信息"], ["warn", "警告"], ["error", "错误"]], p.level || "info");
+    }
+    if (node.type === "toastLog") {
+      fields += textField("提示内容", "text", p.text || "");
+      fields += fieldNote("运行时会显示系统短提示并写入日志，不会阻塞任务执行。");
     }
     if (node.type === "repeat") {
       fields += choiceField("循环方式", "mode", [

@@ -94,6 +94,15 @@ class FlowCompilerTest {
     }
 
     @Test
+    fun compilesToastLogPromptModule() {
+        val script = FlowCompiler.compile(document(
+            node("tip", "toastLog", JSONObject().put("text", "任务完成"))
+        ))
+
+        assertTrue(script.contains("toastLog(\"任务完成\");"))
+    }
+
+    @Test
     fun compilesNearCenterImageSearch() {
         val script = FlowCompiler.compile(document(
             node("center", "imageNearCenter", JSONObject()

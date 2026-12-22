@@ -1158,7 +1158,7 @@ internal fun flowIcon(type: String): Int = when (type) {
     "click", "repeatClick" -> R.drawable.ic_click
     "swipe" -> R.drawable.ic_swipe
     "wait", "waitCondition", "waitImageAppear", "waitImageGone", "waitClick", "waitStable", "waitEvent" -> R.drawable.ic_clock
-    "log" -> R.drawable.ic_tool_log
+    "log", "toastLog" -> R.drawable.ic_tool_log
     "sequence" -> R.drawable.ic_sequence
     "repeat" -> R.drawable.ic_loop
     "condition", "imageSwitch" -> R.drawable.ic_condition
@@ -1178,7 +1178,7 @@ internal fun FlowIconTile(type: String, warning: Boolean = false, small: Boolean
     val fg: Int
     when {
         warning -> { bg = AppPalette.ERROR_CONTAINER; fg = AppPalette.ERROR }
-        type in setOf("sequence", "log") -> { bg = AppPalette.SECONDARY_CONTAINER; fg = AppPalette.SUCCESS }
+        type in setOf("sequence", "log", "toastLog") -> { bg = AppPalette.SECONDARY_CONTAINER; fg = AppPalette.SUCCESS }
         type in setOf("condition", "imageSwitch", "anchor") -> { bg = AppPalette.TERTIARY_CONTAINER; fg = AppPalette.TERTIARY }
         type in setOf("onError", "stop", "break", "continue", "endRound") -> {
             bg = AppPalette.ERROR_CONTAINER; fg = AppPalette.ERROR
