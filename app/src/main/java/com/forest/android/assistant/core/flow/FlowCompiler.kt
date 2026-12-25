@@ -160,7 +160,17 @@ function __flowImage(path, timeoutMs, intervalMs, options) {
     if (!requestScreenCapture()) throw __flowFatal('截屏不可用');
     var template = __flowTemplates[path];
     if (!template) return null;
-    return waitImage(template, timeoutMs / 1000, intervalMs / 1000, options);
+    var deadline = __flowNow() + timeoutMs;
+    while (true) {
+        var shot = captureScreen();
+        if (!shot) throw Error('截图失败');
+        var point = null;
+        try { point = images.findImage(shot, template, options); }
+        finally { images.release(shot); }
+        if (point) return point;
+        if (__flowNow() >= deadline) return null;
+        sleep(intervalMs);
+    }
 }
 /** 近中心找图：轮询截图，命中多个时取离屏幕中心最近的一个。 */
 function __flowImageNearCenter(path, timeoutMs, intervalMs, options) {
@@ -181,26 +191,27 @@ function __flowImageNearCenter(path, timeoutMs, intervalMs, options) {
 }
 function __flowText(text, options) {
     if (!requestScreenCapture()) throw __flowFatal('截屏不可用');
-    if (options.match === 'exact') {
-        var started = __flowNow();
-        var wanted = text.trim().toLowerCase();
-        while (true) {
-            var shot = captureScreen();
-            if (!shot) throw Error('截图失败');
-            try {
-                var lines = ocr.recognize(shot, options.region ? { region: options.region } : {});
+    if (!ocr.ready() && !ocr.init()) throw __flowFatal('OCR 初始化失败');
+    var started = __flowNow();
+    var ocrOptions = options.region ? { region: options.region } : {};
+    var wanted = options.match === 'exact' ? text.trim().toLowerCase() : '';
+    while (true) {
+        var shot = captureScreen();
+        if (!shot) throw Error('截图失败');
+        try {
+            if (options.match === 'exact') {
+                var lines = ocr.recognize(shot, ocrOptions);
                 for (var i = 0; i < lines.length; i++) {
                     if (lines[i].text.trim().toLowerCase() === wanted) return lines[i];
                 }
-            } finally { images.release(shot); }
-            if (__flowNow() - started >= options.timeoutMs) return null;
-            sleep(options.intervalMs);
-        }
+            } else {
+                var found = ocr.findTextContains(shot, text, ocrOptions);
+                if (found) return found;
+            }
+        } finally { images.release(shot); }
+        if (__flowNow() - started >= options.timeoutMs) return null;
+        sleep(options.intervalMs);
     }
-    var result = waitText(text, options);
-    if (result.reason === 'capture_error' || result.reason === 'ocr_error' || result.reason === 'invalid_argument')
-        throw Error(result.lastError || result.reason);
-    return result.value;
 }
 function __flowWaitCondition(check, timeoutMs, intervalMs) {
     if (!requestScreenCapture()) throw __flowFatal('截屏不可用');

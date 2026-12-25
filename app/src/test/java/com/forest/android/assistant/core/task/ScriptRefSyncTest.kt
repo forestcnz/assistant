@@ -9,7 +9,7 @@ class ScriptRefSyncTest {
 
     @Test fun replacesDirReferenceAndReportsLine() {
         val script = """
-            waitImage("images/tpl_161530.png", 10);
+            images.read("images/tpl_161530.png");
             click(10, 20);
         """.trimIndent()
         val plan = ScriptRefSync.plan(script, "tpl_161530.png", "btn_login.png")
@@ -17,7 +17,7 @@ class ScriptRefSyncTest {
         assertEquals(1, plan.changedLineCount)
         assertEquals(1, plan.replacementCount)
         assertEquals(1, plan.changes[0].lineNumber)
-        assertEquals("""waitImage("images/btn_login.png", 10);""", plan.changes[0].after)
+        assertEquals("""images.read("images/btn_login.png");""", plan.changes[0].after)
         assertTrue(plan.updated.contains("images/btn_login.png"))
         assertFalse(plan.updated.contains("tpl_161530.png"))
     }

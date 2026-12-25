@@ -411,4 +411,47 @@ class FlowCompilerTest {
             FlowCompiler.compile(document(node("tap", "repeatClick", JSONObject().put("jitter", 300))))
         }
     }
+
+    @Test
+    fun compilesAllModulesWithJsLoopsWithoutRemovedPollingApis() {
+        val cases = JSONArray().put(
+            JSONObject().put("id", "case1").put("type", "switchCase")
+                .put("props", JSONObject().put("asset", "a.png").put("threshold", 0.9))
+        )
+        val script = FlowCompiler.compile(document(
+            node("img", "image", JSONObject().put("asset", "a.png")),
+            node("center", "imageNearCenter", JSONObject().put("asset", "a.png")),
+            node("txt_c", "text", JSONObject().put("text", "确定").put("match", "contains")),
+            node("txt_e", "text", JSONObject().put("text", "取消").put("match", "exact")),
+            node("cond", "condition", JSONObject().put("conditionKind", "image").put("conditionValue", "a.png"))
+                .put("then", JSONArray()).put("else", JSONArray()),
+            node("wcond", "waitCondition", JSONObject().put("conditionKind", "text").put("conditionValue", "确定")),
+            node("wapp", "waitImageAppear", JSONObject().put("asset", "a.png")),
+            node("wgone", "waitImageGone", JSONObject().put("asset", "a.png")),
+            node("wc", "waitClick", JSONObject().put("asset", "a.png")),
+            node("mi", "multiImage", JSONObject().put("images", JSONArray()
+                .put(JSONObject().put("asset", "a.png").put("threshold", 0.9)))),
+            JSONObject().put("id", "sw",).put("type", "imageSwitch")
+                .put("props", JSONObject()).put("children", cases).put("else", JSONArray()),
+            node("dc", "dialogClear", JSONObject().put("images", JSONArray()
+                .put(JSONObject().put("asset", "a.png").put("threshold", 0.9)))),
+            node("we", "waitEvent", JSONObject().put("mode", "imageAppear").put("asset", "a.png"))
+        ))
+
+        assertTrue(script.contains("images.findImage(shot, template, options)"))
+        assertTrue(script.contains("ocr.findTextContains(shot, text, ocrOptions)"))
+        assertTrue(script.contains("ocr.recognize(shot, ocrOptions)"))
+        assertTrue(script.contains("images.release(shot)"))
+        val removedCalls = listOf(
+            "waitImage", "waitImageVanish", "waitImageClick", "waitImageAny",
+            "clickImageUntilGone", "waitText", "waitTextAny", "waitTextClick",
+            "watchText", "clickRetry", "waitScreen", "retry"
+        )
+        for (api in removedCalls) {
+            assertTrue(
+                "生成脚本不应调用已移除 API: $api",
+                !Regex("\\b$api\\s*\\(").containsMatchIn(script)
+            )
+        }
+    }
 }

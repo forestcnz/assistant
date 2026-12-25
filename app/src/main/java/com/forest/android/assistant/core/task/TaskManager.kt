@@ -713,13 +713,35 @@ log(canFindImage ? "截屏已就绪" : "无截屏能力，改为纯坐标流程"
 // 2) 等签到按钮出现并点击；没有模板图时用坐标兜底
 var clicked = false;
 if (canFindImage) {
-    var p = waitImage("images/sign_button.png", 8, 0.5, { threshold: 0.9 });
-    if (p) {
-        click(p.x, p.y);
-        clicked = true;
-        log("已按图找到签到按钮: (" + p.x + ", " + p.y + ")");
+    var signBtnTpl = images.read("images/sign_button.png");
+    if (signBtnTpl) {
+        var p = null;
+        var deadline = Date.now() + 8000;
+        try {
+            while (Date.now() < deadline) {
+                var shot = captureScreen();
+                if (shot) {
+                    try {
+                        p = images.findImage(shot, signBtnTpl, { threshold: 0.9 });
+                    } finally {
+                        images.release(shot);
+                    }
+                    if (p) break;
+                }
+                sleep(500);
+            }
+        } finally {
+            images.release(signBtnTpl);
+        }
+        if (p) {
+            click(p.x, p.y);
+            clicked = true;
+            log("已按图找到签到按钮: (" + p.x + ", " + p.y + ")");
+        } else {
+            log("未匹配到签到按钮图，使用坐标兜底");
+        }
     } else {
-        log("未匹配到签到按钮图，使用坐标兜底");
+        log("未找到签到按钮模板图，使用坐标兜底");
     }
 }
 if (!clicked) {
@@ -730,7 +752,27 @@ sleep(1500);
 
 // 3) 校验：等到「已签到」标记图片即视为成功
 if (canFindImage) {
-    var done = waitImage("images/signed.png", 3, 0.5, { threshold: 0.9 });
+    var signedTpl = images.read("images/signed.png");
+    var done = null;
+    if (signedTpl) {
+        var checkDeadline = Date.now() + 3000;
+        try {
+            while (Date.now() < checkDeadline) {
+                var checkShot = captureScreen();
+                if (checkShot) {
+                    try {
+                        done = images.findImage(checkShot, signedTpl, { threshold: 0.9 });
+                    } finally {
+                        images.release(checkShot);
+                    }
+                    if (done) break;
+                }
+                sleep(500);
+            }
+        } finally {
+            images.release(signedTpl);
+        }
+    }
     log(done ? "签到成功 ✓" : "未检测到成功标记，请检查素材或坐标");
 } else {
     log("无截屏能力，跳过结果校验");
@@ -752,28 +794,65 @@ var tpl = images.read("images/tpl.png");
 if (!tpl) {
     var shot = captureScreen();
     if (!shot) { toastLog("截屏失败"); exit(); }
-    images.save(shot, "images/screen.png");
-    toastLog("已保存 images/screen.png，请裁出目标按钮存为 images/tpl.png");
-    log("屏幕尺寸: " + images.width(shot) + "x" + images.height(shot));
+    try {
+        images.save(shot, "images/screen.png");
+        toastLog("已保存 images/screen.png，请裁出目标按钮存为 images/tpl.png");
+        log("屏幕尺寸: " + images.width(shot) + "x" + images.height(shot));
+    } finally {
+        images.release(shot);
+    }
     exit();
 }
 
-log("模板尺寸: " + images.width(tpl) + "x" + images.height(tpl));
-var p = waitImage("images/tpl.png", 10, 0.5, { threshold: 0.9 });
-if (!p) { toastLog("未找到目标图片"); exit(); }
+try {
+    log("模板尺寸: " + images.width(tpl) + "x" + images.height(tpl));
+    var p = null;
+    var findDeadline = Date.now() + 10000;
+    while (Date.now() < findDeadline) {
+        var findShot = captureScreen();
+        if (findShot) {
+            try {
+                p = images.findImage(findShot, tpl, { threshold: 0.9 });
+            } finally {
+                images.release(findShot);
+            }
+            if (p) break;
+        }
+        sleep(500);
+    }
+    if (!p) { toastLog("未找到目标图片"); exit(); }
 
-log("找到目标: (" + p.x + ", " + p.y + ")");
-if (click(p.x, p.y)) {
-    toastLog("已点击 (" + p.x + ", " + p.y + ")");
-} else {
-    toastLog("点击失败：请确认无障碍服务已开启");
-}
+    log("找到目标: (" + p.x + ", " + p.y + ")");
+    if (click(p.x, p.y)) {
+        toastLog("已点击 (" + p.x + ", " + p.y + ")");
+    } else {
+        toastLog("点击失败：请确认无障碍服务已开启");
+    }
 
-if (waitImageVanish("images/tpl.png", 5, 0.5, { threshold: 0.9 })) {
-    log("目标已消失，界面已切换");
-} else {
-    log("目标仍在屏幕上");
+    var vanished = false;
+    var vanishDeadline = Date.now() + 5000;
+    while (Date.now() < vanishDeadline) {
+        var vanishShot = captureScreen();
+        if (vanishShot) {
+            try {
+                if (!images.existsImage(vanishShot, tpl, { threshold: 0.9 })) {
+                    vanished = true;
+                    break;
+                }
+            } finally {
+                images.release(vanishShot);
+            }
+        }
+        sleep(500);
+    }
+    if (vanished) {
+        log("目标已消失，界面已切换");
+    } else {
+        log("目标仍在屏幕上");
+    }
+    log("找图演示完成");
+} finally {
+    images.release(tpl);
 }
-log("找图演示完成");
 """.trim() + "\n"
 }

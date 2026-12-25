@@ -55,14 +55,6 @@ object ApiDocs {
         Item("requestScreenCapture", "requestScreenCapture([landscape])", "requestScreenCapture();", "申请屏幕录制授权"),
         Item("captureScreen", "captureScreen()", "captureScreen()", "截取当前屏幕（返回 Image）"),
         Item(
-            "waitImage", "waitImage(tpl[, timeout, interval, options])",
-            "waitImage(\"images/btn.png\", 10);", "轮询等图出现，返回 Point/null"
-        ),
-        Item(
-            "waitImageVanish", "waitImageVanish(tpl[, timeout, interval, options])",
-            "waitImageVanish(\"images/loading.png\", 5);", "轮询等图消失"
-        ),
-        Item(
             "images.findImage", "images.findImage(img, tpl, options?)",
             "images.findImage(captureScreen(), \"images/btn.png\", { threshold: 0.9 })",
             "按图片内容轮廓匹配，支持 options.scales，返回匹配中心 Point"
@@ -154,49 +146,13 @@ object ApiDocs {
             "findTextAny(image: any, texts: string[], options?: OcrOptions): OcrItem | null;"
         ),
 
-        // —— 等待与批量操作（新增）——
-        Item(
-            "waitImageClick", "waitImageClick(tpl, timeout, interval, options?)",
-            "waitImageClick(\"images/btn.png\", 0, 1, { threshold: 0.88 });",
-            "轮询等图出现并点击中心。timeout 单位秒：省略或负数=一直等到停止，0=只查一次，正数=最多等待秒数。options 支持 threshold、region、delay（点击后等待毫秒）、missLimit（连续未找到多少次后返回 false，0 不限）。只有成功截图却未匹配才计数；找到即清零，点击失败不推进。",
-            null
-        ),
+        // —— 批量操作与多模板 ——
         Item(
             "images.findImageAny", "images.findImageAny(img, templates, options?)",
             "images.findImageAny(captureScreen(), [{ tpl: a, name: 'a' }, b])",
             "单帧内按数组顺序查找多个模板，首个命中即返回，数组顺序即优先级（不比较分数）。条目支持 ImageRef、路径字符串或 { tpl, threshold, name }。返回 { x, y, index, name } 或 null。",
             null
         ),
-        Item(
-            "waitImageAny", "waitImageAny(templates, timeout, interval, options?)",
-            "waitImageAny([{ tpl: reward, name: 'reward' }, quick], 0, 1)",
-            "轮询等待多个模板中任意一个出现。timeout 秒：省略或负数=一直等到停止，0=只查一次。options 支持 threshold、region、missLimit。返回 { x, y, index, name } 或 null。截图失败不计入未找到。",
-            null
-        ),
-        Item(
-            "waitTextClick", "waitTextClick(texts, timeout, interval, options?)",
-            "waitTextClick([\"确定\", \"同意\"], 0, 1, { region: [0, 0, 1920, 1080] })",
-            "轮询截图 → OCR → 命中任意关键词后点击整行中心。timeout 秒：省略或负数=一直等到停止，0=只查一次。interval 默认 1 秒。options 支持 region/regions、delay（点击后等待毫秒）、missLimit。",
-            "declare function waitTextClick(texts: string[], timeout?: number, interval?: number, options?: WaitTextClickOptions): boolean;"
-        ),
-        Item("waitText", "waitText(text, options?)", "waitText(\"确定\", { regions: regions, timeoutMs: 10000 })",
-            "等待指定文字出现，返回结构化轮询结果",
-            "declare function waitText(text: string, options?: ScreenWaitOptions & OcrOptions): WaitResult<OcrItem>;"),
-        Item("waitTextAny", "waitTextAny(texts, options?)", "waitTextAny([\"确定\", \"同意\"], { regions: regions })",
-            "等待任一文字出现，支持按顺序检查多个区域",
-            "declare function waitTextAny(texts: string[], options?: ScreenWaitOptions & OcrOptions): WaitResult<OcrItem>;"),
-        Item("watchText", "watchText(texts, options?)", "watchText([\"确定\", \"同意\"], { intervalMs: 500, maxClicks: 3 })",
-            "持续识别并点击文字，直到限制条件满足或手动停止",
-            "declare function watchText(texts: string[], options?: ScreenWaitOptions & OcrOptions & WatchOptions): WaitResult<OcrItem>;"),
-        Item("waitScreen", "waitScreen(check, options?)", "waitScreen(function(shot) { return images.findImage(shot, template); }, { timeoutMs: 10000 })",
-            "重复截图并检查同步条件；返回命中、超时、未命中次数或截图状态",
-            "declare function waitScreen<T>(check: (image: ImageRef, state: PollState) => T | null | false | undefined, options?: ScreenWaitOptions): WaitResult<T>;"),
-        Item("retry", "retry(action, options?)", "retry(function(attempt) { return click(100, 200); }, { maxAttempts: 3 })",
-            "重试同步操作，成功或达到限制时返回结构化结果",
-            "declare function retry<T>(action: (attempt: number, state: PollState) => T | null | false | undefined, options?: RetryOptions): WaitResult<T>;"),
-        Item("clickImageUntilGone", "clickImageUntilGone(tpl, options?)", "clickImageUntilGone(\"images/sweep.png\", { confirmCount: 5, delayMs: 1000 })",
-            "持续定位并点击图片，连续确认消失后返回点击次数",
-            "declare function clickImageUntilGone(tpl: ImageRef | string, options?: ImageLoopOptions): WaitResult<Point>;"),
         Item(
             "images.readAll", "images.readAll(source)",
             "images.readAll({ a: \"images/a.png\", b: \"images/b.png\" })",
@@ -207,12 +163,6 @@ object ApiDocs {
             "images.releaseAll", "images.releaseAll(...targets)",
             "images.releaseAll(t.images, shot)",
             "批量释放图片句柄。参数可混用句柄、数组、对象和 null，递归展开并按内部 id 去重；返回实际释放数量。",
-            null
-        ),
-        Item(
-            "clickRetry", "clickRetry(x, y, times, interval, duration)",
-            "clickRetry(1777, 24, 3, 500);",
-            "固定坐标点击失败时重试。times 含首次、默认 3，0 表示一直重试直到停止；interval 为失败后等待毫秒（默认 500）；duration 透传给 click（默认 30ms）。",
             null
         ),
 
@@ -263,14 +213,6 @@ object ApiDocs {
         appendLine("interface Rect { left: number; top: number; right: number; bottom: number; }")
         appendLine("interface OcrItem extends Rect { text: string; bounds: Rect; confidence: number; matched?: string; regionIndex?: number; centerX(): number; centerY(): number; }")
         appendLine("interface OcrOptions { region?: [number, number, number, number]; regions?: Region[]; }")
-        appendLine("interface PollState { attempts: number; misses: number; clicks: number; elapsedMs: number; name: string; value?: any; lastError: string | null; }")
-        appendLine("type WaitReason = 'matched' | 'clicked' | 'gone' | 'completed' | 'max_clicks' | 'attempt_limit' | 'miss_limit' | 'timeout' | 'capture_error' | 'ocr_error' | 'invalid_image' | 'invalid_argument' | 'template_error';")
-        appendLine("interface WaitResult<T> { ok: boolean; reason: WaitReason; name: string; attempts: number; misses: number; clicks: number; elapsedMs: number; value: T | null; lastError: string | null; }")
-        appendLine("interface ScreenWaitOptions { timeoutMs?: number; intervalMs?: number; missLimit?: number; confirmCount?: number; maxAttempts?: number; name?: string; onRetry?: (reason: string, state: PollState) => void; }")
-        appendLine("interface WaitTextClickOptions extends OcrOptions { delay?: number; missLimit?: number; maxAttempts?: number; confirmCount?: number; name?: string; onRetry?: (reason: string, state: PollState) => void; }")
-        appendLine("interface WatchOptions { maxClicks?: number; delayMs?: number; }")
-        appendLine("interface RetryOptions { timeoutMs?: number; intervalMs?: number; maxAttempts?: number; name?: string; onRetry?: (reason: string, state: PollState) => void; }")
-        appendLine("interface ImageLoopOptions { timeoutMs?: number; intervalMs?: number; confirmCount?: number; maxAttempts?: number; name?: string; onRetry?: (reason: string, state: PollState) => void; threshold?: number; region?: Region; scales?: number[]; maxClicks?: number; delayMs?: number; }")
         // 所有找图接口共用轮廓匹配，倍率按输入顺序尝试。
         appendLine("interface FindImageOptions { threshold?: number; region?: Region; scales?: number[]; }")
         appendLine("interface FindImagePairOptions extends FindImageOptions { thresholdA?: number; thresholdB?: number; rowTolerance?: number; }")
@@ -325,7 +267,7 @@ object ApiDocs {
      * 把签名转成 TS 声明形式：参数名保留、类型统一 any、可选参数加 ?。
      * 支持文档里的可选组写法与嵌套数组，例如：
      * - `click(x, y[, duration])`        → `(x: any, y: any, duration?: any)`
-     * - `waitImage(tpl[, timeout, ...])` → `(tpl: any, timeout?: any, ...)`
+     * - `images.save(img, path[, format, quality])` → `(img: any, path: any, format?: any, ...)`
      */
     private fun dtsSignature(item: Item): String {
         val name = item.name

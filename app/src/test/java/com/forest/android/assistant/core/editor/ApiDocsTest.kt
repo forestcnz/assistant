@@ -12,12 +12,8 @@ class ApiDocsTest {
     }
 
     @Test fun newApisAreDiscoverableFromTheirPrefixes() {
-        // 新增 API 应能从模块名、方法名前缀或片段名补全出来
+        // 原子新增 API 应能从模块名、方法名前缀或片段名补全出来
         val cases = mapOf(
-            "waitImageC" to "waitImageClick",
-            "waitImageA" to "waitImageAny",
-            "waitText" to "waitTextClick",
-            "clickR" to "clickRetry",
             "images.findImageA" to "images.findImageAny",
             "findImageAny" to "images.findImageAny",
             "images.findImageN" to "images.findImageNearCenter",
@@ -46,13 +42,8 @@ class ApiDocsTest {
         assertTrue(dts.contains("centerX(): number; centerY(): number;"))
     }
 
-    @Test fun declarationsCoverNewApisAndTypes() {
+    @Test fun declarationsCoverAtomicApisAndTypes() {
         val dts = ApiDocs.buildDts()
-        // 全局函数
-        assertTrue("缺少 waitImageClick 声明", dts.contains("declare function waitImageClick("))
-        assertTrue("缺少 waitImageAny 声明", dts.contains("declare function waitImageAny("))
-        assertTrue("缺少 waitTextClick 声明", dts.contains("declare function waitTextClick("))
-        assertTrue("缺少 clickRetry 声明", dts.contains("declare function clickRetry("))
         // 对象成员
         assertTrue("缺少 images.findImageAny 声明", dts.contains("findImageAny: (...args: any[]) => any;"))
         assertTrue("缺少 images.findImageNearCenter 声明", dts.contains("findImageNearCenter(img: ImageRef, tpl: ImageRef | string, options?: FindImageOptions): Point | null;"))
@@ -68,5 +59,26 @@ class ApiDocsTest {
         assertTrue("缺少 MatchRect", dts.contains("interface MatchRect"))
         assertTrue("缺少轮廓倍率参数", dts.contains("interface FindImageOptions { threshold?: number; region?: Region; scales?: number[]; }"))
         assertTrue("OcrItem 缺少 matched 字段", dts.contains("matched?: string"))
+    }
+
+    @Test fun removedPollingApisAndTypesAreExcluded() {
+        val removedApis = listOf(
+            "waitImage", "waitImageVanish", "waitImageClick", "waitImageAny",
+            "clickImageUntilGone", "waitText", "waitTextAny", "waitTextClick",
+            "watchText", "clickRetry", "waitScreen", "retry"
+        )
+        val itemNames = ApiDocs.items.map { it.name }.toSet()
+        val dts = ApiDocs.buildDts()
+        for (api in removedApis) {
+            assertFalse("ApiDocs 不应再包含 $api", api in itemNames)
+            assertFalse(".d.ts 不应再声明 $api", dts.contains("declare function $api"))
+        }
+        val removedTypes = listOf(
+            "PollState", "WaitReason", "WaitResult", "ScreenWaitOptions",
+            "WaitTextClickOptions", "WatchOptions", "RetryOptions", "ImageLoopOptions"
+        )
+        for (type in removedTypes) {
+            assertFalse(".d.ts 不应再声明 $type", Regex("\\b(interface|type)\\s+$type\\b").containsMatchIn(dts))
+        }
     }
 }

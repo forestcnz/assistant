@@ -90,27 +90,16 @@ object NewApiChecks {
                 check(images.findImageNearCenter(0, batch.images.red) === null,
                     "无效图片应返回 null");
 
-                // ---- 通用截图等待与整组重试 ----
-                var screenWait = waitScreen(function(frame, state) {
-                    check(state.attempts === 1, "waitScreen 状态应记录当前轮次");
-                    return images.width(frame) > 0 ? { width: images.width(frame) } : null;
-                }, { maxAttempts: 1 });
-                check(screenWait.ok && screenWait.reason === "matched" && screenWait.value.width === 640,
-                    "waitScreen 应返回命中结果");
-                var retryResult = retry(function(attempt, state) {
-                    check(state.attempts === attempt, "retry 状态应记录当前轮次");
-                    return attempt === 3;
-                }, { maxAttempts: 3, intervalMs: 50 });
-                check(retryResult.ok && retryResult.attempts === 3,
-                    "retry 应在第三次动作成功");
-
-                // 只在不含红色模板的区域找图，确认一次未命中即可结束。
-                var gone = clickImageUntilGone(RED, {
-                    region: [0, 300, 200, 100], threshold: 0.9,
-                    confirmCount: 1, maxAttempts: 1
-                });
-                check(gone.ok && gone.reason === "gone" && gone.clicks === 0,
-                    "clickImageUntilGone 应确认目标消失");
+                // ---- 已移除的内置轮询/重试 API 必须不再注入 ----
+                var removedApis = [
+                    "waitImage", "waitImageVanish", "waitImageClick", "waitImageAny",
+                    "clickImageUntilGone", "waitText", "waitTextAny", "waitTextClick",
+                    "watchText", "clickRetry", "waitScreen", "retry"
+                ];
+                for (var idx = 0; idx < removedApis.length; idx++) {
+                    check(typeof globalThis[removedApis[idx]] === "undefined",
+                        "已移除 API 不应存在：" + removedApis[idx]);
+                }
 
                 // ---- images.findImageAny：数组顺序即优先级 ----
                 var hit = images.findImageAny(shot, [
@@ -145,23 +134,6 @@ object NewApiChecks {
                 // 空数组与无效图片
                 check(images.findImageAny(shot, []) === null, "空数组应返回 null");
                 check(images.findImageAny(0, [{ tpl: BLUE }]) === null, "无效图片应返回 null");
-
-                // ---- waitImageAny：命中即返回 ----
-                var any = waitImageAny([
-                    { tpl: BLUE, name: "blue" },
-                    { tpl: RED, name: "red" }
-                ], 1, 0.2);
-                check(any !== null, "waitImageAny 应命中");
-                check(any.name === "blue", "waitImageAny 应按数组顺序命中 blue");
-                check(any.x > 0 && any.y > 0, "waitImageAny 应返回坐标");
-
-                // missLimit：目标不存在时按次数结束并返回 null
-                var miss = waitImageAny([{ tpl: "images/missing.png" }], 5, 0.05, { missLimit: 2 });
-                check(miss === null, "waitImageAny 缺失目标应返回 null");
-
-                // timeout=0 只检查一次
-                var once = waitImageAny([{ tpl: BLUE, name: "blue" }], 0, 0.2);
-                check(once !== null, "timeout=0 应只检查一次且能命中");
 
                 // ---- ocr.findTextAny：一次 OCR 命中任意关键词 ----
                 var found = ocr.findTextAny(shot, ["确定", "同意"]);
@@ -237,30 +209,6 @@ object NewApiChecks {
                 check(images.findImageAny(shot, [{ tpl: BLUE }]) === null, "shot 已释放应返回 null");
 
                 log("NEW_API_OK");
-            """.trimIndent())
-
-            // stop 行为：waitImageClick 的 missLimit 与 clickRetry 的点击通道
-            // 无障碍不可用时 click 返回 false，因此仅验证「不推进 / 按次数结束」的语义
-            runScript(baseDir, "wait-miss.js", screen, """
-                function check(ok, message) { if (!ok) throw new Error(message); }
-                adapter.setDesignSize(640, 480);
-                // 目标不存在：连续 2 次未找到后返回 false
-                var ok = waitImageClick("images/missing.png", 5, 0.05, { missLimit: 2 });
-                check(ok === false, "waitImageClick 目标缺失应按 missLimit 返回 false");
-
-                // 点击通道不可用时，找到目标也不会返回 true（不会误报成功）
-                var ok2 = waitImageClick("$redPath", 0, 0.2, { threshold: 0.9 });
-                check(ok2 === false, "无点击通道时 waitImageClick 不应返回 true");
-
-                // clickRetry：times 含首次，点击通道不可用时按次数结束
-                var ok3 = clickRetry(10, 10, 2, 10);
-                check(ok3 === false, "无点击通道时 clickRetry 应返回 false");
-
-                // waitTextClick：无点击通道时不应误报成功
-                var ok4 = waitTextClick(["确定"], 0, 0.2, {});
-                check(ok4 === false, "无点击通道时 waitTextClick 不应返回 true");
-
-                log("WAIT_SEMANTICS_OK");
             """.trimIndent())
         } finally {
             ScriptAdapter.clear()

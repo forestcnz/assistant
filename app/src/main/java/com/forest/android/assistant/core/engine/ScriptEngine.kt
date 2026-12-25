@@ -21,7 +21,7 @@ import java.io.File
  * 脚本引擎：QuickJS 封装 + Bridge 注入。
  * - 每次运行创建独立 QuickJS 实例（隔离作用域，支持多脚本并行）
  * - 注入全局函数：sleep/random/exit/log/console/toastLog、auto、click/swipe/gesture 系、
- *   requestScreenCapture/captureScreen/waitImage/waitImageVanish（截屏找图）
+ *   requestScreenCapture/captureScreen（截屏找图）
  * - 坐标 API 同步阻塞（内部派发手势并等待完成），符合脚本顺序执行心智
  * 对应设计见 docs/README.md 第 2.2 节，脚本 API 见 docs/README.md 第 5 章。
  */
@@ -443,15 +443,6 @@ object ScriptEngine {
             val text = args.getOrNull(1)?.toString() ?: return@guard emptyList<Any>()
             OcrApi.findContains(bmp, text, regionOf(args, 2))?.let { ocrItem(it) } ?: emptyList<Any>()
         }
-        // 多关键词：一次 OCR 命中任意关键词即返回 [文字, left, top, right, bottom, confidence, 命中词]
-        guard("__ocr_find_contains_any") { args ->
-            val bmp = ImageApi.image((args.getOrNull(0) as? Number)?.toInt()) ?: return@guard emptyList<Any>()
-            val texts = flattenStrings(args.getOrNull(1))
-            if (texts.isEmpty()) return@guard emptyList<Any>()
-            OcrApi.findContainsAny(bmp, texts, regionOf(args, 2))?.let { match ->
-                ocrItem(match.item) + listOf(match.keyword)
-            } ?: emptyList<Any>()
-        }
         guard("__ocr_find_any_checked") { args ->
             val imageId = (args.getOrNull(0) as? Number)?.toInt()
                 ?: return@guard listOf("invalid_image")
@@ -530,7 +521,6 @@ object ScriptEngine {
             }
         }
         var lastImageWarningAt = 0L
-        guard("__capture_ready") { _ -> env.screenCaptureReady() }
         guard("__request_capture") { _ -> env.requestScreenCapture() }
         guard("__img_capture") { _ ->
             var bmp = env.captureScreen()
@@ -1171,83 +1161,7 @@ function require(name) {
     throw new Error("模块未实现: " + name);
 }
 
-// 轮询等图出现（等待期间可被停止按钮打断）
-waitImage = function(tpl, timeout, interval, options) {
-    timeout = (timeout === undefined) ? 10 : timeout;
-    interval = (interval === undefined) ? 0.5 : interval;
-    if (!__capture_ready() && !__request_capture()) return null;
-    var deadline = Date.now() + timeout * 1000;
-    var owned = typeof tpl === 'string';
-    var template = owned ? images.read(tpl) : tpl;
-    if (!template) return null;
-    try {
-        while (true) {
-            var shot = captureScreen();
-            if (shot) {
-                try {
-                    var p = images.findImage(shot, template, options);
-                    if (p) return p;
-                } finally {
-                    images.release(shot);
-                }
-            }
-            if (Date.now() >= deadline) return null;
-            sleep(Math.max(50, Math.round(interval * 1000)));
-        }
-    } finally {
-        if (owned) images.release(template);
-    }
-};
-
-// 轮询等图消失（如加载框关闭）
-waitImageVanish = function(tpl, timeout, interval, options) {
-    timeout = (timeout === undefined) ? 10 : timeout;
-    interval = (interval === undefined) ? 0.5 : interval;
-    if (!__capture_ready() && !__request_capture()) return false;
-    var owned = typeof tpl === 'string';
-    var template = owned ? images.read(tpl) : tpl;
-    if (!template) return false;
-    var deadline = Date.now() + timeout * 1000;
-    var warned = false;
-    try {
-        while (true) {
-            var shot = captureScreen();
-            if (shot) {
-                // 旧实现直接把 captureScreen() 的结果传给 existsImage 且从不释放，
-                // 每次轮询泄漏一张整屏 Bitmap；Android 7.1 上几分钟就会 OOM。
-                try {
-                    if (!images.existsImage(shot, template, options)) return true;
-                } finally {
-                    images.release(shot);
-                }
-            } else if (!warned) {
-                warned = true;
-                console.warn('waitImageVanish：截图暂不可用，继续等待');
-            }
-            if (Date.now() >= deadline) return false;
-            sleep(Math.max(50, Math.round(interval * 1000)));
-        }
-    } finally {
-        if (owned) images.release(template);
-    }
-};
-
-// ==================== 新增 API：等待点击、多模板/多关键词匹配 ====================
-// 超时语义统一：省略或负数 = 一直等到手动停止；0 = 只检查一次；正数 = 最多等待的秒数。
-// 内部用 Infinity 作为截止时间，但它不出现在对外接口上。
-function __deadline(timeout) {
-    if (timeout === undefined || timeout === null) return Infinity;
-    var t = Number(timeout);
-    if (isNaN(t) || t < 0) return Infinity;
-    return Date.now() + t * 1000;
-}
-// 未命中后的等待毫秒数；最小 50ms，避免空转
-function __gap(interval) {
-    var v = (interval === undefined) ? 0.5 : Number(interval);
-    if (!isFinite(v) || v <= 0) v = 0.5;
-    return Math.max(50, Math.round(v * 1000));
-}
-
+// ==================== 单帧多模板匹配、批量读图与释放 ====================
 // 模板条目：支持 ImageRef、路径字符串、{ tpl, threshold, name } 三种写法
 function __tplEntries(templates) {
     var out = [];
@@ -1291,169 +1205,6 @@ images.findImageAny = function(img, templates, options) {
     var shot = __wrapImage(id);
     if (!shot) return null;
     return __findAnyIn(shot, entries, options);
-};
-
-// 轮询等待多个模板中的任意一个出现
-waitImageAny = function(templates, timeout, interval, options) {
-    var entries = __tplEntries(templates);
-    if (!entries.length) return null;
-    var missLimit = __opt(options, 'missLimit', 0);
-    if (!__capture_ready() && !__request_capture()) return null;
-    var deadline = __deadline(timeout);
-    var gap = __gap(interval);
-    var misses = 0, retries = 0;
-    while (true) {
-        var shot = captureScreen();
-        if (shot) {
-            var hit = null;
-            try {
-                hit = __findAnyIn(shot, entries, options);
-            } finally {
-                images.release(shot);
-            }
-            if (hit) return hit;
-            // 只有成功截图却没命中才计数；截图失败不能证明目标不存在
-            misses++;
-            if (missLimit > 0 && misses >= missLimit) {
-                console.warn('waitImageAny：连续 ' + misses + ' 次未找到，结束等待');
-                return null;
-            }
-        }
-        retries++;
-        if (retries === 1 || retries % 10 === 0) {
-            console.warn('waitImageAny：重试 ' + retries + ' 次，连续未找到 ' + misses + ' 次');
-        }
-        if (Date.now() >= deadline) return null;
-        sleep(gap);
-    }
-};
-
-// 轮询等图出现并点击；missLimit > 0 时连续未找到达到次数即返回 false
-waitImageClick = function(tpl, timeout, interval, options) {
-    var missLimit = __opt(options, 'missLimit', 0);
-    var delay = __opt(options, 'delay', 0);
-    if (!__capture_ready() && !__request_capture()) return false;
-    var deadline = __deadline(timeout);
-    var gap = __gap(interval);
-    var misses = 0, retries = 0;
-    while (true) {
-        var shot = captureScreen();
-        if (shot) {
-            var point = null;
-            try {
-                point = images.findImage(shot, tpl, options);
-            } finally {
-                images.release(shot);
-            }
-            if (point) {
-                misses = 0;                              // 找到即清零，点击失败也不推进步骤
-                if (click(point.x, point.y)) {
-                    if (delay > 0) sleep(delay);
-                    return true;
-                }
-                console.warn('waitImageClick：点击未完成，重新定位');
-            } else {
-                misses++;
-                if (missLimit > 0 && misses >= missLimit) {
-                    console.warn('waitImageClick：连续 ' + misses + ' 次未找到，结束等待');
-                    return false;
-                }
-            }
-        }
-        retries++;
-        if (retries === 1 || retries % 10 === 0) {
-            console.warn('waitImageClick：重试 ' + retries + ' 次，连续未找到 ' + misses + ' 次');
-        }
-        if (Date.now() >= deadline) return false;
-        sleep(gap);
-    }
-};
-
-// ocr.findTextAny：一次 OCR 命中任意关键词，返回带 matched 的 OcrItem
-ocr.findTextAny = function(image, texts, options) {
-    var list = [];
-    if (texts && texts.length) {
-        for (var i = 0; i < texts.length; i++) {
-            if (texts[i] !== null && texts[i] !== undefined) list.push(String(texts[i]));
-        }
-    }
-    if (!list.length) return null;
-    var r = __regionArgs(options);
-    var raw = __ocr_find_contains_any(__img(image), list, r[0], r[1], r[2], r[3]);
-    if (!raw || !raw.length) return null;
-    var item = __ocrItem(raw);
-    item.matched = raw[6];                              // 实际命中的关键词原文
-    return item;
-};
-
-// waitTextClick：轮询截图 → OCR → 命中任意关键词后点击整行中心
-waitTextClick = function(texts, timeout, interval, options) {
-    var list = [];
-    if (texts && texts.length) {
-        for (var i = 0; i < texts.length; i++) {
-            if (texts[i] !== null && texts[i] !== undefined) list.push(String(texts[i]));
-        }
-    }
-    if (!list.length) return false;
-    if (!ocr.ready() && !ocr.init()) return false;
-    if (!__capture_ready() && !__request_capture()) return false;
-    var missLimit = __opt(options, 'missLimit', 0);
-    var delay = __opt(options, 'delay', 0);
-    var deadline = __deadline(timeout);
-    var gap = __gap(interval === undefined ? 1 : interval);
-    var misses = 0, retries = 0;
-    while (true) {
-        var startedAt = Date.now();
-        var shot = captureScreen();
-        if (shot) {
-            var found = null;
-            try {
-                found = ocr.findTextAny(shot, list, options);
-            } finally {
-                images.release(shot);
-            }
-            if (found) {
-                if (click(found.centerX(), found.centerY())) {
-                    if (delay > 0) sleep(delay);
-                    return true;
-                }
-                console.warn('waitTextClick：点击未完成，下一轮重新识别');
-            } else {
-                misses++;
-                if (missLimit > 0 && misses >= missLimit) {
-                    console.warn('waitTextClick：连续 ' + misses + ' 次未找到，结束等待');
-                    return false;
-                }
-            }
-        }
-        retries++;
-        if (retries === 1 || retries % 10 === 0) {
-            console.warn('waitTextClick：重试 ' + retries + ' 次，连续未找到 ' + misses + ' 次');
-        }
-        if (Date.now() >= deadline) return false;
-        // 按本轮开始时间补足到目标周期；OCR 超时则立即进入下一轮
-        var remaining = gap - (Date.now() - startedAt);
-        if (remaining > 0) sleep(remaining);
-    }
-};
-
-// clickRetry：固定坐标点击失败时重试；times 含首次，0 表示一直重试
-clickRetry = function(x, y, times, interval, duration) {
-    var max = (times === undefined || times === null) ? 3 : Number(times);
-    if (isNaN(max) || max < 0) max = 3;
-    var wait = (interval === undefined || interval === null) ? 500 : Number(interval);
-    if (isNaN(wait) || wait < 0) wait = 500;
-    var hold = (duration === undefined || duration === null) ? 30 : duration;
-    var attempts = 0;
-    while (true) {
-        attempts++;
-        if (click(x, y, hold)) return true;
-        if (max > 0 && attempts >= max) {
-            console.warn('clickRetry：已尝试 ' + attempts + ' 次仍未完成');
-            return false;
-        }
-        if (wait > 0) sleep(wait);
-    }
 };
 
 // —— images.readAll / releaseAll ——

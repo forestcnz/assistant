@@ -129,7 +129,7 @@ function clickStep(x, y, stepName) {
 
 `click` 返回 `true` 只表示操作通道报告点击完成，不代表已领取奖励或已经进入新界面。需要确认业务结果的步骤，要继续识别对应状态。图片点击失败后重新截图定位，通常比一直重复旧坐标更合适。
 
-时间单位：`sleep` 和 `auto.waitFor` 使用毫秒；`waitImage`、`waitImageVanish` 的超时与间隔使用秒；配置的 `loop.interval` 和 `loop.durationSec` 也使用秒。
+时间单位：`sleep` 和 `auto.waitFor` 使用毫秒；配置的 `loop.interval` 和 `loop.durationSec` 使用秒。
 
 ## 5. 每张图片独立写匹配阈值
 
@@ -160,22 +160,7 @@ function findDeclarationTask(shot) {
 
 ## 6. 等待、重试与连续未找到次数
 
-**优先使用内置等待接口**：`waitImageClick`、`waitImageAny`、`waitTextClick` 已经内置了“截图失败不计数、找到即清零、点击失败不推进、逐帧释放截图”这些规则，直接调用比手写帮助函数更可靠。
-
-```javascript
-// 默认不限时，一直等到出现或手动停止
-waitImageClick(declarationTask, 0, 1, {
-    threshold: 0.88, delay: 3000, missLimit: 3
-});
-
-// 一帧内判断多个状态，数组顺序即优先级
-var hit = waitImageAny([
-    { tpl: reward, threshold: 0.88, name: "reward" },
-    { tpl: quick,  threshold: 0.88, name: "quick" }
-], 0, 1);
-```
-
-只有需要自定义判断逻辑（例如同帧做多次额外校验）时，才手写下面的帮助函数。它接收专用匹配函数，例如 `findStart`，只负责截图和等待，不持有公共图片阈值：
+引擎仅提供单帧/单次原子 API（如 `captureScreen`、`images.findImage`、`ocr.findTextAny`、`click`、`sleep`）。等待、重试和“连续未找到次数”统一在 JS 层用下面的帮助函数编写，它接收专用匹配函数，例如 `findStart`，只负责截图、释放和等待，不持有公共图片阈值：
 
 ```javascript
 function scanScreen(findPoint) {
@@ -231,7 +216,7 @@ if (!waitAndClick(findDeclarationTask, "选择帮派宣言", 3)) {
 }
 ```
 
-“连续 N 次找不到”的计数规则：成功截图却没有匹配才加一；找到图片就清零，包括找到后点击失败的情况；截图失败不增加次数。截图失败本身不能证明图片已经消失。内置的 `waitImageClick` / `waitImageAny` / `waitTextClick` 的 `options.missLimit` 就是按这个规则实现的。
+“连续 N 次找不到”的计数规则：成功截图却没有匹配才加一；找到图片就清零，包括找到后点击失败的情况；截图失败不增加次数。截图失败本身不能证明图片已经消失。
 
 批量素材用 `images.readAll` 加载、`images.releaseAll` 释放，避免每个任务重复写 `for...in`：
 
