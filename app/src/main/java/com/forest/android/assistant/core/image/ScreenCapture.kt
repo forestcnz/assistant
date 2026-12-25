@@ -299,9 +299,7 @@ object ScreenCapture {
             }
         }
         ScreenCaptureService.freshFrame()?.let { return it }
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(50)
+        if (timeoutMs > 0 && ScreenCaptureService.awaitFrameAfter(0L, timeoutMs)) {
             ScreenCaptureService.freshFrame()?.let { return it }
         }
         return ScreenCaptureService.latestFrame()

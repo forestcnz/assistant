@@ -6,6 +6,7 @@ import android.graphics.Rect
 import com.forest.android.assistant.core.ocr.OcrApi
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -43,8 +44,24 @@ object ImageApi {
     // 截屏句柄对应的帧到达时间（uptimeMillis）：找图未命中时用于判断这张截图是否已过期
     private val imageFrameAt = ConcurrentHashMap<Int, Long>()
 
+    /**
+     * 最近一帧截屏的弱引用缓存映射（使用负数 cacheId 与正数图片句柄隔离）：
+     * 轮询找图在静态页面上重复拿到同一张投影 Bitmap 时，即使上一轮已调用 releaseImage(shot)，
+     * 下一轮仍可直接命中轮廓与金字塔缓存；一旦到达新帧或结束运行立即淘汰，不强持有 Bitmap。
+     */
+    private class LastScreenCache(
+        val bitmapRef: WeakReference<Bitmap>,
+        val generationId: Int,
+        val cacheId: Int
+    )
+
+    private var lastScreenCache: LastScreenCache? = null
+    private val nextScreenCacheId = AtomicInteger(-1)
+
     /** 近中心找图最多保留的命中候选数，避免为了“全部命中”把精搜候选放大到影响性能 */
     private const val NEAR_CENTER_CANDIDATES = 64
+    /** 分条读取像素的行数：减少逐行 JNI 调用开销，同时将临时缓冲控制在 L2 缓存内（~330KB） */
+    private const val STRIP_ROWS = 64
 
     /**
      * 存入图片句柄；[name] 用于日志中显示来源（文件名或“屏幕截图”）。
@@ -52,6 +69,17 @@ object ImageApi {
      */
     fun storeImage(bitmap: Bitmap, name: String = "截图", frameAt: Long = 0L): Int =
         nextId.getAndIncrement().also {
+            if (name == "屏幕截图") {
+                synchronized(templates) {
+                    val prev = lastScreenCache
+                    if (prev != null &&
+                        (prev.bitmapRef.get() !== bitmap || prev.generationId != bitmap.generationId)
+                    ) {
+                        screenGrays.removeImage(prev.cacheId)
+                        lastScreenCache = null
+                    }
+                }
+            }
             images[it] = bitmap
             imageNames[it] = name
             if (frameAt > 0L) imageFrameAt[it] = frameAt
@@ -79,6 +107,7 @@ object ImageApi {
             templates.clear()
             screenGrays.clear()
             imageFrameAt.clear()
+            lastScreenCache = null
         }
     }
 
@@ -90,6 +119,7 @@ object ImageApi {
         synchronized(templates) {
             templates.clear()
             screenGrays.clear()
+            lastScreenCache = null
         }
     }
 
@@ -202,12 +232,25 @@ object ImageApi {
     ): Point? {
         val bmp = image(imageId) ?: return null
         val r = clampRegion(region, bmp.width, bmp.height) ?: return null
-        // 只读取待搜索区域，保持逐行、从左到右的检查顺序和命中坐标。
+        // 按 64 行分条读取待搜索区域，大幅减少逐行 JNI getPixels 调用，保持逐行、从左到右命中顺序。
         val rowWidth = r.width()
-        val row = IntArray(rowWidth)
-        for (y in r.top until r.bottom) {
-            bmp.getPixels(row, 0, rowWidth, r.left, y, rowWidth, 1)
-            ColorMatcher.firstMatch(row, r.left, color, threshold)?.let { return Point(it, y) }
+        val stripHeight = min(STRIP_ROWS, r.height())
+        val strip = IntArray(rowWidth * stripHeight)
+        var stripTop = r.top
+        while (stripTop < r.bottom) {
+            val count = min(stripHeight, r.bottom - stripTop)
+            bmp.getPixels(strip, 0, rowWidth, r.left, stripTop, rowWidth, count)
+            for (dy in 0 until count) {
+                ColorMatcher.firstMatch(
+                    row = strip,
+                    left = r.left,
+                    color = color,
+                    threshold = threshold,
+                    offset = dy * rowWidth,
+                    length = rowWidth
+                )?.let { return Point(it, stripTop + dy) }
+            }
+            stripTop += count
         }
         return null
     }
@@ -222,9 +265,10 @@ object ImageApi {
     ): Point? {
         val bmp = image(imageId) ?: return null
         val r = clampRegion(region, bmp.width, bmp.height) ?: return null
-        // 与单点找色一致，只复制搜索区域；偏移点仍按原逻辑校验整张图片范围。
+        // 与单点找色一致，按分条复制搜索区域；偏移点仍按原逻辑校验整张图片范围。
         val rowWidth = r.width()
-        val row = IntArray(rowWidth)
+        val stripHeight = min(STRIP_ROWS, r.height())
+        val strip = IntArray(rowWidth * stripHeight)
         val offsetPlan = ColorOffsetPlan.create(
             offsets, r.left, r.top, r.right, r.bottom, bmp.width, bmp.height
         )
@@ -232,35 +276,48 @@ object ImageApi {
         fun matchAt(x: Int, y: Int, color: Int): Boolean {
             if (x < 0 || y < 0 || x >= bmp.width || y >= bmp.height) return false
             val c = bmp.getPixel(x, y)
-            return abs(((c shr 16) and 0xFF) - ((color shr 16) and 0xFF)) <= threshold &&
-                    abs(((c shr 8) and 0xFF) - ((color shr 8) and 0xFF)) <= threshold &&
-                    abs((c and 0xFF) - (color and 0xFF)) <= threshold
+            return ColorMatcher.matches(c, color, threshold)
         }
-        for (y in r.top until r.bottom) {
-            bmp.getPixels(row, 0, rowWidth, r.left, y, rowWidth, 1)
-            // 首色按原顺序扫描；只有首色命中后才校验偏移点。
-            ColorMatcher.firstMatch(row, r.left, firstColor, threshold) { x ->
-                if (offsetPlan == null || offsetPixels == null) {
-                    offsets.all { it.size >= 3 && matchAt(x + it[0], y + it[1], it[2]) }
-                } else {
-                    // 先按原逻辑检查所有偏移点的整图边界，避免批量读取改变越界语义。
-                    val inBounds = offsets.all { offset ->
-                        val ox = x + offset[0]
-                        val oy = y + offset[1]
-                        ox >= 0 && oy >= 0 && ox < bmp.width && oy < bmp.height
-                    }
-                    if (!inBounds) return@firstMatch false
-                    val left = x + offsetPlan.leftOffset
-                    val top = y + offsetPlan.topOffset
-                    bmp.getPixels(offsetPixels, 0, offsetPlan.width, left, top,
-                        offsetPlan.width, offsetPlan.height)
-                    offsets.all { offset ->
-                        ColorMatcher.matches(
-                            offsetPixels[offsetPlan.index(offset[0], offset[1])], offset[2], threshold
+        var stripTop = r.top
+        while (stripTop < r.bottom) {
+            val count = min(stripHeight, r.bottom - stripTop)
+            bmp.getPixels(strip, 0, rowWidth, r.left, stripTop, rowWidth, count)
+            for (dy in 0 until count) {
+                val y = stripTop + dy
+                // 首色按原顺序扫描；只有首色命中后才校验偏移点。
+                ColorMatcher.firstMatch(
+                    row = strip,
+                    left = r.left,
+                    color = firstColor,
+                    threshold = threshold,
+                    offset = dy * rowWidth,
+                    length = rowWidth
+                ) { x ->
+                    if (offsetPlan == null || offsetPixels == null) {
+                        offsets.all { it.size >= 3 && matchAt(x + it[0], y + it[1], it[2]) }
+                    } else {
+                        // 先按原逻辑检查所有偏移点的整图边界，避免批量读取改变越界语义。
+                        val inBounds = offsets.all { offset ->
+                            val ox = x + offset[0]
+                            val oy = y + offset[1]
+                            ox >= 0 && oy >= 0 && ox < bmp.width && oy < bmp.height
+                        }
+                        if (!inBounds) return@firstMatch false
+                        val left = x + offsetPlan.leftOffset
+                        val top = y + offsetPlan.topOffset
+                        bmp.getPixels(
+                            offsetPixels, 0, offsetPlan.width, left, top,
+                            offsetPlan.width, offsetPlan.height
                         )
+                        offsets.all { offset ->
+                            ColorMatcher.matches(
+                                offsetPixels[offsetPlan.index(offset[0], offset[1])], offset[2], threshold
+                            )
+                        }
                     }
-                }
-            }?.let { return Point(it, y) }
+                }?.let { return Point(it, y) }
+            }
+            stripTop += count
         }
         return null
     }
@@ -618,60 +675,102 @@ object ImageApi {
 
         val currentCheck = cancellationCheck ?: {}
         val bitmapGeneration = screen.generationId
-        val retainScreenCache = { images[imageId] === screen }
-        val baseKey = ScreenGrayCache.Key(imageId, 0, 0, screen.width, screen.height, 1, bitmapGeneration, true)
-        val allEdges = screenGrays.getOrPut(baseKey, retainScreenCache) {
-            ShapePixels.edges(screen.toGray()).px
+        val cacheOwnerId = resolveScreenCacheOwner(imageId, screen, bitmapGeneration)
+        val retainScreenCache: () -> Boolean = if (cacheOwnerId < 0) {
+            {
+                synchronized(templates) {
+                    images[imageId] === screen &&
+                        lastScreenCache?.cacheId == cacheOwnerId &&
+                        lastScreenCache?.bitmapRef?.get() === screen
+                }
+            }
+        } else {
+            { images[imageId] === screen }
         }
-        val basePixels = IntArray(r.width() * r.height())
-        for (y in 0 until r.height()) {
-            currentCheck()
-            allEdges.copyInto(basePixels, y * r.width(), (r.top + y) * screen.width + r.left,
-                (r.top + y) * screen.width + r.right)
+
+        val isFullRegion = r.left == 0 && r.top == 0 && r.right == screen.width && r.bottom == screen.height
+        val regionKey = ScreenGrayCache.Key(
+            cacheOwnerId, r.left, r.top, r.right, r.bottom, 1, bitmapGeneration, true
+        )
+        val basePixels = if (isFullRegion) {
+            // 全屏搜索直接复用缓存中的不可变轮廓数组，省去每次找图额外复制整屏像素数组。
+            screenGrays.getOrPut(regionKey, retainScreenCache) {
+                extractEdgesFromBitmap(screen, r, currentCheck)
+            }
+        } else {
+            val fullKey = ScreenGrayCache.Key(
+                cacheOwnerId, 0, 0, screen.width, screen.height, 1, bitmapGeneration, true
+            )
+            screenGrays.getOrPut(regionKey, retainScreenCache) {
+                // 若同帧已做过全屏找图则直接裁切内存数组；否则仅提取子区域（含 1px 邻域），避免整屏转换。
+                val cachedFull = screenGrays.get(fullKey)
+                if (cachedFull != null) {
+                    sliceRegion(cachedFull, screen.width, r, currentCheck)
+                } else {
+                    extractEdgesFromBitmap(screen, r, currentCheck)
+                }
+            }
         }
         val grayScreen = Gray(r.width(), r.height(), basePixels, currentCheck)
+        fun screenLevelKey(scale: Int) = ScreenGrayCache.Key(
+            cacheOwnerId, r.left, r.top, r.right, r.bottom, scale, bitmapGeneration, true
+        )
         fun screenLevel(scale: Int): Gray {
             if (scale == 1) return grayScreen
-            val key = ScreenGrayCache.Key(
-                imageId, r.left, r.top, r.right, r.bottom, scale, bitmapGeneration, true
-            )
-            val pixels = screenGrays.getOrPut(key, retainScreenCache) {
+            val pixels = screenGrays.getOrPut(screenLevelKey(scale), retainScreenCache) {
                 grayScreen.downsample(scale, currentCheck).px
             }
             val width = max(1, r.width() / scale)
             val height = max(1, r.height() / scale)
             return Gray(width, height, pixels, currentCheck)
         }
+        fun screenLevelIfCached(scale: Int): Gray? {
+            if (scale == 1) return grayScreen
+            val pixels = screenGrays.get(screenLevelKey(scale)) ?: return null
+            val width = max(1, r.width() / scale)
+            val height = max(1, r.height() / scale)
+            return Gray(width, height, pixels, currentCheck)
+        }
+
         val templateGray by lazy { tpl.toGray() }
+        val tplGeneration = tpl.generationId
         val candidates = ArrayList<Match>()
         // 各倍率中分数最高的候选（可能未达阈值），用于失败时说明差距
         var bestHit: Match? = null
         var bestScale = usable.first()
         for (scale in usable) {
             currentCheck()
-            val prepared = if (scale == 1.0) {
-                synchronized(templates) {
-                    if (images[tplId] !== tpl) null
-                    else templates.getOrPut(tplId, tpl.generationId) {
-                        TemplateMatcher.PreparedTemplate(ShapePixels.edges(templateGray))
+            val scaledW = max(1, kotlin.math.round(tw * scale).toInt())
+            val scaledH = max(1, kotlin.math.round(th * scale).toInt())
+            val isUnscaled = scaledW == tw && scaledH == th
+            val cacheW = if (isUnscaled) 0 else scaledW
+            val cacheH = if (isUnscaled) 0 else scaledH
+            val prepared = synchronized(templates) {
+                if (images[tplId] !== tpl) null
+                else templates.getOrPut(tplId, tplGeneration, cacheW, cacheH) {
+                    val edgeGray = if (isUnscaled) {
+                        Gray(tw, th, extractEdgesFromBitmap(tpl, Rect(0, 0, tw, th), currentCheck))
+                    } else {
+                        ShapePixels.edges(ShapePixels.scaled(templateGray, scale))
                     }
+                    TemplateMatcher.PreparedTemplate(edgeGray)
                 }
-            } else {
-                // 其他倍率的临时模板复用本次调用的预处理结果；不会保留旧脚本会话。
-                TemplateMatcher.PreparedTemplate(ShapePixels.edges(ShapePixels.scaled(templateGray, scale)))
             } ?: return fail("原因=模板已释放")
             // 空白模板没有可供比较的轮廓，避免把纯色区域当作任意图片命中。
-            if (prepared.gray.px.all { it == 0 }) continue
+            if (prepared.isBlank) continue
             // 匹配内核回传本次倍率的最高分候选，用于统一日志
             var scaleBest: Match? = null
-            TemplateMatcher.find(grayScreen, prepared, threshold, max, r.left, r.top,
+            TemplateMatcher.find(
+                grayScreen, prepared, threshold, max, r.left, r.top,
                 screenLevelProvider = ::screenLevel,
                 coarseLimit = coarseLimit,
                 onSummary = { summary ->
                     scaleBest = summary.best?.let {
                         Match(it.x, it.y, it.score, prepared.gray.w, prepared.gray.h)
                     }
-                }).forEach { hit ->
+                },
+                screenLevelIfCached = ::screenLevelIfCached
+            ).forEach { hit ->
                 candidates.add(Match(hit.x, hit.y, hit.score, prepared.gray.w, prepared.gray.h))
             }
             // 多倍率时只保留全局最高分（含未达阈值的候选）
@@ -731,6 +830,82 @@ object ImageApi {
 
     // ==================== 内部工具 ====================
 
+    /** 为截屏句柄分配或复用单帧缓存 ownerId；普通图片直接沿用句柄 id。 */
+    private fun resolveScreenCacheOwner(imageId: Int, screen: Bitmap, generationId: Int): Int {
+        if (!isScreenCapture(imageId)) return imageId
+        synchronized(templates) {
+            val prev = lastScreenCache
+            if (prev != null && prev.bitmapRef.get() === screen && prev.generationId == generationId) {
+                return prev.cacheId
+            }
+            if (prev != null) {
+                screenGrays.removeImage(prev.cacheId)
+            }
+            val cacheId = nextScreenCacheId.getAndDecrement()
+            lastScreenCache = LastScreenCache(WeakReference(screen), generationId, cacheId)
+            return cacheId
+        }
+    }
+
+    private fun sliceRegion(fullEdges: IntArray, fullWidth: Int, r: Rect, check: () -> Unit): IntArray {
+        val rw = r.width()
+        val rh = r.height()
+        val out = IntArray(rw * rh)
+        for (y in 0 until rh) {
+            check()
+            val srcStart = (r.top + y) * fullWidth + r.left
+            fullEdges.copyInto(out, y * rw, srcStart, srcStart + rw)
+        }
+        return out
+    }
+
+    /**
+     * 按 64 行条带直接从 [Bitmap] 提取目标区域 [r] 的轮廓图（自动包含 1px 边界邻域）：
+     * 1. 子区域搜索无需再读取和转换整张屏幕截图；
+     * 2. 全屏搜索省去整屏临时灰度数组（峰值临时缓冲仅 ~330KB，常驻 CPU L2 缓存）。
+     */
+    private fun extractEdgesFromBitmap(bitmap: Bitmap, r: Rect, check: () -> Unit): IntArray {
+        val fullW = bitmap.width
+        val fullH = bitmap.height
+        val outW = r.width()
+        val outH = r.height()
+        val out = IntArray(outW * outH)
+        val haloLeft = max(0, r.left - 1)
+        val haloRight = min(fullW, r.right + 1)
+        val haloW = haloRight - haloLeft
+        val offsetX = r.left - haloLeft
+        val stripRows = min(STRIP_ROWS, outH)
+        val haloBuf = IntArray(haloW * (stripRows + 2))
+
+        var y0 = r.top
+        while (y0 < r.bottom) {
+            check()
+            val y1 = min(r.bottom, y0 + stripRows)
+            val chunkOutH = y1 - y0
+            val stripHaloTop = max(0, y0 - 1)
+            val stripHaloBottom = min(fullH, y1 + 1)
+            val stripHaloH = stripHaloBottom - stripHaloTop
+            val offsetY = y0 - stripHaloTop
+            bitmap.getPixels(haloBuf, 0, haloW, haloLeft, stripHaloTop, haloW, stripHaloH)
+            ShapePixels.argbToGrayInPlace(haloBuf, haloW * stripHaloH)
+            ShapePixels.edgesFromHalo(
+                haloGray = haloBuf,
+                haloStride = haloW,
+                haloW = haloW,
+                haloH = stripHaloH,
+                offsetX = offsetX,
+                offsetY = offsetY,
+                out = out,
+                outOffset = (y0 - r.top) * outW,
+                outW = outW,
+                outH = chunkOutH,
+                checkCancelled = check
+            )
+            y0 = y1
+        }
+        return out
+    }
+
     internal fun resolve(path: String, scriptDir: File, restrictToTask: Boolean): File? {
         if (path.isBlank()) return null
         val f = File(path)
@@ -765,7 +940,7 @@ object ImageApi {
         getPixels(buf, 0, w, region.left, region.top, w, h)
         val check = cancellationCheck
         for (i in buf.indices) {
-            if (i % 16384 == 0) check?.invoke()
+            if ((i and 16383) == 0) check?.invoke()
             val c = buf[i]
             buf[i] = (77 * ((c shr 16) and 0xFF) + 150 * ((c shr 8) and 0xFF) + 29 * (c and 0xFF)) shr 8
         }

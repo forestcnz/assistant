@@ -16,6 +16,9 @@ internal class ScreenGrayCache(private val maxBytes: Long = 16L * 1024 * 1024) {
     private val entries = LinkedHashMap<Key, IntArray>(16, 0.75f, true)
     private var bytes = 0L
 
+    @Synchronized
+    fun get(key: Key): IntArray? = entries[key]
+
     fun getOrPut(key: Key, create: () -> IntArray): IntArray =
         getOrPut(key, shouldRetain = { true }, create = create)
 
