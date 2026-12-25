@@ -251,6 +251,38 @@ internal fun MainActivity.exportAllTasks() {
     }
 }
 
+/** 一键删除并重新编译全部流程任务的 task.js；普通脚本任务不受影响。 */
+internal fun MainActivity.recompileFlowScripts() {
+    if (taskMutationBusy) return
+    taskMutationBusy = true
+    lifecycleScope.launch {
+        try {
+            val result = withContext(Dispatchers.IO) {
+                com.forest.android.assistant.core.flow.FlowCompiler.recompileAll(this@recompileFlowScripts)
+            }
+            tasks = withContext(Dispatchers.IO) { TaskManager.listTasks(this@recompileFlowScripts) }
+            taskMetadataVersion++
+            val message = when {
+                result.total == 0 -> "没有可编译的流程任务"
+                result.failed.isEmpty() -> "已重新编译 ${result.compiled} 个流程任务"
+                else -> {
+                    val (name, reason) = result.failed.first()
+                    if (result.compiled == 0) "编译失败：$name · $reason"
+                    else "已重新编译 ${result.compiled} 个，${result.failed.size} 个失败：$name · $reason"
+                }
+            }
+            ScriptRunner.appendLog(message)
+            Toast.makeText(this@recompileFlowScripts, message,
+                if (result.failed.isEmpty()) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+        } catch (error: Exception) {
+            Toast.makeText(this@recompileFlowScripts, error.message ?: "编译流程脚本失败", Toast.LENGTH_LONG).show()
+        } finally {
+            taskMutationBusy = false
+            showRecompileFlowsDialog = false
+        }
+    }
+}
+
 private fun MainActivity.requestZipSaveLocation(file: File) {
     pendingExportFile = file
     try {

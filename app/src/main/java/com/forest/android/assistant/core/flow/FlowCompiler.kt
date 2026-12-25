@@ -65,6 +65,50 @@ object FlowCompiler {
         if (!target.isFile || target.readText() != script) writeAtomic(target, script)
     }
 
+    /** 一键重新编译流程脚本的结果：total 为流程任务数，compiled 为成功数，failed 为失败任务名及原因。 */
+    data class RecompileResult(val total: Int, val compiled: Int, val failed: List<Pair<String, String>>)
+
+    /**
+     * 一键删除并重新编译全部流程任务的 task.js。
+     * 普通脚本任务没有 flow.json，不受影响；单个流程编译失败时保留原 task.js 并记录原因。
+     */
+    @Synchronized
+    fun recompileAll(context: Context): RecompileResult {
+        check(!com.forest.android.assistant.core.engine.ScriptRunner.state.value.running) { "请先停止运行" }
+        var total = 0
+        var compiled = 0
+        val failed = mutableListOf<Pair<String, String>>()
+        for (task in TaskManager.listTasks(context)) {
+            if (!sourceFile(context, task.name).isFile) continue
+            total++
+            try {
+                recompile(context, task.name)
+                compiled++
+            } catch (error: Exception) {
+                failed += task.name to (error.message ?: "编译失败")
+            }
+        }
+        return RecompileResult(total, compiled, failed)
+    }
+
+    /** 删除流程任务原有的 task.js，再按 flow.json 重新编译生成；先编译校验，失败时保留原脚本。 */
+    @Synchronized
+    fun recompile(context: Context, taskName: String) {
+        check(!com.forest.android.assistant.core.engine.ScriptRunner.state.value.running) { "请先停止运行" }
+        val source = sourceFile(context, taskName)
+        require(source.isFile) { "不是流程任务" }
+        val script = compile(JSONObject(source.readText()))
+        val target = TaskManager.scriptFile(context, taskName)
+        val previous = if (target.isFile) target.readText() else null
+        if (target.exists() && !target.delete()) error("无法删除原有 task.js")
+        try {
+            writeAtomic(target, script)
+        } catch (error: Exception) {
+            if (previous != null) runCatching { writeAtomic(target, previous) }
+            throw error
+        }
+    }
+
     fun compile(document: JSONObject): String = compile(document, linkedSetOf())
 
     /** 发布预检与编译共用实际加载的素材列表。 */

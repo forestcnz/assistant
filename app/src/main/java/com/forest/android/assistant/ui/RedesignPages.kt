@@ -25,7 +25,7 @@ import com.forest.android.assistant.core.web.LanWebState
 /** 次级页只组合真实状态和回调，继续复用原来的文件及服务操作。 */
 @Composable
 fun TransferPage(taskCount: Int, busy: Boolean, canClear: Boolean, onBack: () -> Unit,
-    onImport: () -> Unit, onExport: () -> Unit, onClear: () -> Unit) {
+    onImport: () -> Unit, onExport: () -> Unit, onRecompile: () -> Unit, onClear: () -> Unit) {
     DetailPage("导入与导出", "备份、迁移与整理", onBack, compact = true) {
         ContentBlock("留一份安心的备份。", compact = true) {
             Text("任务、素材和配置，随时带到另一台设备。", fontSize = 11.sp, lineHeight = 16.sp,
@@ -41,6 +41,10 @@ fun TransferPage(taskCount: Int, busy: Boolean, canClear: Boolean, onBack: () ->
         InfoNotice("导入会覆盖同名任务的脚本、素材和配置，保留本机运行历史。合集中的分组信息会按备份恢复。",
             warning = true, compact = true)
         InfoNotice("备份包含任务文件和素材；共享流程模板不随任务导出。请把 ZIP 保存到任务目录之外。", compact = true)
+        SectionLabel("维护", compact = true)
+        SectionCard { DesignRow("一键编译流程脚本", "删除原 task.js，按 flow.json 重新生成", R.drawable.ic_flow,
+            canClear, compact = true, onClick = onRecompile) }
+        InfoNotice("仅处理可视化流程任务，普通脚本任务不受影响；编译失败时会保留原有 task.js。", compact = true)
         SectionLabel("清理", compact = true)
         SectionCard { DesignRow("清空全部任务", "删除脚本、素材、运行记录和定时", R.drawable.ic_clear_tasks,
             canClear, compact = true, onClick = onClear) }

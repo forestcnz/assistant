@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
     internal var renamingTask by mutableStateOf<String?>(null)
     internal var deletingTask by mutableStateOf<String?>(null)
     internal var showClearTasksDialog by mutableStateOf(false)
+    internal var showRecompileFlowsDialog by mutableStateOf(false)
     internal var taskMutationBusy by mutableStateOf(false)
     internal var assetsTask by mutableStateOf<String?>(null)
     internal var assets by mutableStateOf(emptyList<TaskManager.ImageInfo>())

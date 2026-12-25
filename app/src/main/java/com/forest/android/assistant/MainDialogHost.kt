@@ -52,7 +52,9 @@ internal fun MainActivity.MainDialogHost() {
         tasks.isNotEmpty() && !runState.running && !RecordingService.active && !taskTransferBusy && !taskMutationBusy,
         onBack = { showTransferDialog = false },
         onImport = { importZipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-        onExport = { exportAllTasks() }, onClear = { showClearTasksDialog = true })
+        onExport = { exportAllTasks() },
+        onRecompile = { showRecompileFlowsDialog = true },
+        onClear = { showClearTasksDialog = true })
     if (showCreateDialog) {
         CreateTaskDialog(
             onDismiss = { showCreateDialog = false },
@@ -134,6 +136,18 @@ internal fun MainActivity.MainDialogHost() {
             danger = true,
             busy = taskMutationBusy || taskTransferBusy,
             enabled = canDelete
+        )
+    }
+
+    if (showRecompileFlowsDialog) {
+        ConfirmActionSheet(
+            title = "一键编译流程脚本",
+            message = "将删除全部可视化流程任务原有的 task.js，并根据各自的 flow.json 重新编译生成。普通脚本任务不受影响；单个流程编译失败时会保留原 task.js。",
+            confirmLabel = if (taskMutationBusy) "正在编译…" else "开始编译",
+            onDismiss = { if (!taskMutationBusy) showRecompileFlowsDialog = false },
+            onConfirm = { recompileFlowScripts() },
+            busy = taskMutationBusy,
+            enabled = !taskMutationBusy && !runState.running && !RecordingService.active
         )
     }
 
