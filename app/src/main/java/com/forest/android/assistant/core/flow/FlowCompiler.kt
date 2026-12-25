@@ -502,8 +502,13 @@ function __flowMain() {
                             kind, properties.optString("conditionValue"),
                             properties.optDouble("conditionThreshold", 0.9), templates
                         )
-                        val x = if (kind == "image") "$matched.x" else "$matched.centerX()"
-                        val y = if (kind == "image") "$matched.y" else "$matched.centerY()"
+                        // 条件命中点击同样支持相对命中点的偏移；偏移为 0 时保持原脚本输出不变。
+                        val offsetX = offset(properties, "offsetX")
+                        val offsetY = offset(properties, "offsetY")
+                        val baseX = if (kind == "image") "$matched.x" else "$matched.centerX()"
+                        val baseY = if (kind == "image") "$matched.y" else "$matched.centerY()"
+                        val x = if (offsetX != 0) "$baseX + ($offsetX)" else baseX
+                        val y = if (offsetY != 0) "$baseY + ($offsetY)" else baseY
                         out.append(pad).append("var ").append(matched).append(" = ")
                             .append(matchExpression).append(";\n")
                         out.append(pad).append("if (").append(matched).append(") {\n")

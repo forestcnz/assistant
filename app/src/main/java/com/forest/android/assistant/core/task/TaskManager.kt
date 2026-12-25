@@ -6,6 +6,7 @@ import com.forest.android.assistant.core.flow.FlowCompiler
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 
 /**
  * 任务管理：任务（Task）= 入口脚本 task.js + 素材 + 配置，任务名即目录名。
@@ -395,6 +396,80 @@ object TaskManager {
         file.delete()
     } catch (e: Exception) {
         false
+    }
+
+    /** 跨任务选取素材的复制结果：file 为目标文件，reused 表示复用了目标目录已有的同名同内容图片。 */
+    data class ImageCopyResult(val file: File, val reused: Boolean)
+
+    /**
+     * 跨任务选取素材：把来源图片复制到目标素材目录。
+     * 同名同内容直接复用；同名不同内容自动另存，不覆盖目标已有素材。
+     */
+    fun copyImage(source: File, targetDir: File): ImageCopyResult {
+        require(source.isFile) { "来源素材不存在" }
+        check(targetDir.mkdirs() || targetDir.isDirectory) { "无法创建素材目录" }
+        val existing = File(targetDir, source.name)
+        if (existing.isFile && sameContent(source, existing)) return ImageCopyResult(existing, true)
+        val target = File(targetDir, uniqueImageName(targetDir, source.name))
+        try {
+            source.copyTo(target, overwrite = false)
+        } catch (error: Exception) {
+            target.delete()
+            throw error
+        }
+        return ImageCopyResult(target, false)
+    }
+
+    /** 逐块比较文件内容，避免把大图片整体读入内存。 */
+    private fun sameContent(first: File, second: File): Boolean {
+        if (first.length() != second.length()) return false
+        return first.inputStream().use { left ->
+            second.inputStream().use { right -> compareStreams(left, right) }
+        }
+    }
+
+    private fun compareStreams(left: InputStream, right: InputStream): Boolean {
+        val leftBuffer = ByteArray(8192)
+        val rightBuffer = ByteArray(8192)
+        while (true) {
+            val leftCount = readBuffer(left, leftBuffer)
+            val rightCount = readBuffer(right, rightBuffer)
+            if (leftCount != rightCount) return false
+            if (leftCount <= 0) return true
+            for (index in 0 until leftCount) {
+                if (leftBuffer[index] != rightBuffer[index]) return false
+            }
+        }
+    }
+
+    private fun readBuffer(input: InputStream, buffer: ByteArray): Int {
+        var offset = 0
+        while (offset < buffer.size) {
+            val read = input.read(buffer, offset, buffer.size - offset)
+            if (read < 0) break
+            offset += read
+        }
+        return offset
+    }
+
+    /** 清理上传或复制素材的文件名；与目标目录已有文件重名时追加 _1、_2 后缀。 */
+    internal fun uniqueImageName(directory: File, rawName: String): String {
+        val fileName = File(rawName.substringAfterLast('/').substringAfterLast('\\')).name
+        val dot = fileName.lastIndexOf('.')
+        val rawBase = if (dot > 0) fileName.substring(0, dot) else fileName
+        val base = rawBase.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
+            .trim()
+            .take(100)
+            .ifBlank { "image" }
+        val rawExtension = if (dot > 0) fileName.substring(dot + 1) else "png"
+        val extension = rawExtension.takeIf { it.matches(Regex("[A-Za-z0-9]{1,10}")) }?.lowercase() ?: "png"
+        var candidate = "$base.$extension"
+        var index = 1
+        while (File(directory, candidate).exists()) {
+            candidate = "${base}_$index.$extension"
+            index++
+        }
+        return candidate
     }
 
     /** 素材信息：文件 + 像素尺寸 + 大小（尺寸按位图头解析，失败为 0） */

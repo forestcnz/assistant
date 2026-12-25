@@ -527,6 +527,14 @@ private fun FlowEditorActivity.ConditionFields(node: JSONObject, allowClick: Boo
     val combine = FlowModuleCatalog.properties(node).optString("combine", "single")
     if (allowClick && combine == "single") {
         BoolRow(node, "click", "命中后点击", false)
+        if (FlowModuleCatalog.properties(node).optBoolean("click", false)) {
+            FieldPair {
+                NumberField(node, "offsetX", "点击偏移 X", 0, min = -2000, max = 2000,
+                    allowNegative = true, modifier = Modifier.weight(1f))
+                NumberField(node, "offsetY", "点击偏移 Y", 0, min = -2000, max = 2000,
+                    allowNegative = true, modifier = Modifier.weight(1f))
+            }
+        }
         InfoNotice("开启后，发现该条件元素会先点击它，再执行「如果」分支。", compact = true)
     }
     if (combine == "all" || combine == "any") {

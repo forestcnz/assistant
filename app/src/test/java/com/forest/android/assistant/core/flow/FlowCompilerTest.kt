@@ -71,6 +71,37 @@ class FlowCompilerTest {
     }
 
     @Test
+    fun compilesSingleConditionClickOffsets() {
+        val imageCondition = JSONObject().put("id", "cond_img").put("type", "condition")
+            .put("props", JSONObject().put("conditionKind", "image").put("conditionValue", "ok.png")
+                .put("conditionThreshold", 0.9).put("combine", "single").put("click", true)
+                .put("offsetX", 12).put("offsetY", -8))
+            .put("then", JSONArray()).put("else", JSONArray())
+        val textCondition = JSONObject().put("id", "cond_txt").put("type", "condition")
+            .put("props", JSONObject().put("conditionKind", "text").put("conditionValue", "确定")
+                .put("combine", "single").put("click", true)
+                .put("offsetX", -5).put("offsetY", 6))
+            .put("then", JSONArray()).put("else", JSONArray())
+        val script = FlowCompiler.compile(document(imageCondition, textCondition))
+
+        assertTrue(script.contains(
+            "if (!click(__flow_cond_img_match.x + (12), __flow_cond_img_match.y + (-8))) console.warn('点击失败');"
+        ))
+        assertTrue(script.contains(
+            "if (!click(__flow_cond_txt_match.centerX() + (-5), __flow_cond_txt_match.centerY() + (6))) console.warn('点击失败');"
+        ))
+        assertThrows(IllegalArgumentException::class.java) {
+            FlowCompiler.compile(document(
+                node("cond_bad", "condition", JSONObject()
+                    .put("conditionKind", "image").put("conditionValue", "ok.png")
+                    .put("combine", "single").put("click", true)
+                    .put("offsetX", 2001).put("offsetY", 0))
+                    .put("then", JSONArray()).put("else", JSONArray())
+            ))
+        }
+    }
+
+    @Test
     fun ignoresConditionClickUnlessCombinedAsSingle() {
         val combined = JSONObject().put("id", "cond_all").put("type", "condition")
             .put("props", JSONObject().put("conditionKind", "image").put("conditionValue", "a.png")

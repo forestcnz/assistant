@@ -41,6 +41,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +77,7 @@ import com.forest.android.assistant.ui.SecondaryAction
 import com.forest.android.assistant.ui.SectionCard
 import com.forest.android.assistant.ui.StatusBadge
 import com.forest.android.assistant.ui.AppToast as Toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1190,8 +1192,51 @@ class FlowEditorActivity : ComponentActivity() {
     @Composable
     internal fun ImagePickerSheet(target: FlowImageTarget, running: Boolean) {
         var query by remember { mutableStateOf("") }
+        // null 表示当前任务；其他值表示从对应任务的素材中选取，选用后会复制到当前任务。
+        var sourceTask by remember { mutableStateOf<String?>(null) }
+        var sourceTasks by remember { mutableStateOf(emptyList<String>()) }
+        var sourceAssets by remember { mutableStateOf(emptyList<TaskManager.ImageInfo>()) }
+        var sourceLoading by remember { mutableStateOf(false) }
+        var sourceError by remember { mutableStateOf<String?>(null) }
+        var copying by remember { mutableStateOf(false) }
+        var sourceExpanded by remember { mutableStateOf(false) }
         val selected = imageValue(target)
-        val filtered = draft.assets.filter { query.isBlank() || it.file.name.contains(query, ignoreCase = true) }
+        // 固定素材列表高度，切换来源任务或切换加载状态时弹窗整体高度保持不变。
+        val listHeight = (LocalConfiguration.current.screenHeightDp * 0.34f).dp.coerceIn(200.dp, 320.dp)
+        val currentSource = sourceTask
+        val available = if (currentSource == null) draft.assets else sourceAssets
+        val filtered = available.filter { query.isBlank() || it.file.name.contains(query, ignoreCase = true) }
+        // 打开素材选择时读取可用的其他任务名称，排除当前任务自身。
+        LaunchedEffect(Unit) {
+            sourceTasks = withContext(Dispatchers.IO) {
+                try {
+                    TaskManager.listTasks(this@FlowEditorActivity).map { it.name }.filter { it != taskName }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }
+        // 切换到其他任务时按需读取该任务的素材列表。
+        LaunchedEffect(currentSource) {
+            if (currentSource == null) return@LaunchedEffect
+            sourceLoading = true
+            sourceError = null
+            sourceAssets = emptyList()
+            try {
+                sourceAssets = withContext(Dispatchers.IO) {
+                    check(TaskManager.listTasks(this@FlowEditorActivity).any { it.name == currentSource }) { "来源任务不存在" }
+                    TaskManager.imageInfos(this@FlowEditorActivity, currentSource)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                sourceError = error.message ?: "读取其他任务素材失败"
+            } finally {
+                if (sourceTask == currentSource) sourceLoading = false
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = { draft.imageTarget = null },
             containerColor = MaterialTheme.colorScheme.background,
@@ -1201,53 +1246,185 @@ class FlowEditorActivity : ComponentActivity() {
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
                 Text("选择图片素材", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("当前任务 · images/ · ${draft.assets.size} 张", fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
-                DesignField("搜索素材名称", query, { query = it }, modifier = Modifier.padding(top = 8.dp), compact = true)
-                Column(Modifier.fillMaxWidth().heightIn(max = 390.dp).verticalScroll(rememberScrollState())
-                    .padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    filtered.chunked(2).forEach { pair ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            pair.forEach { info ->
-                                val active = selected.removePrefix("images/") == info.file.name
-                                Surface(
-                                    modifier = Modifier.weight(1f)
-                                        .clickable(enabled = !running) {
-                                            setImage(target, info.file.name)
-                                            draft.imageTarget = null
-                                        },
-                                    color = if (active) Color(AppPalette.PRIMARY_CONTAINER) else MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        1.dp,
-                                        if (active) Color(AppPalette.PRIMARY) else MaterialTheme.colorScheme.outlineVariant
+                Text(
+                    if (currentSource == null) "当前任务 · images/ · ${draft.assets.size} 张"
+                    else "来自任务「$currentSource」· ${sourceAssets.size} 张 · 选择后复制到当前任务",
+                    fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp)
+                )
+                // 任务较多时使用下拉选择素材来源，避免横向排列拥挤。
+                if (sourceTasks.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                        Text("素材来源", fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold)
+                        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                            // 下拉菜单与选择框等宽，任务多时在菜单内滚动。
+                            val fieldWidth = maxWidth
+                            Surface(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable(enabled = !running && !copying) { sourceExpanded = true },
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(Modifier.fillMaxWidth().heightIn(min = 38.dp)
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (currentSource == null) "当前任务" else currentSource,
+                                        fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                ) {
-                                    Column(Modifier.padding(7.dp)) {
-                                        Box(Modifier.fillMaxWidth().height(70.dp)
-                                            .background(Color(AppPalette.SURFACE_CONTAINER), RoundedCornerShape(8.dp)),
-                                            contentAlignment = Alignment.Center) {
-                                            AssetThumbnail(info.file, info.file.lastModified(), info.sizeBytes,
-                                                Modifier.size(66.dp))
-                                        }
-                                        Text(info.file.name, fontSize = 8.5.sp, lineHeight = 12.sp,
-                                            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 5.dp))
-                                        Text("${info.dimensionText()} · ${info.sizeText()}", fontSize = 7.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    }
+                                    AppIcon(R.drawable.ic_arrow, "切换素材来源",
+                                        Modifier.padding(start = 8.dp).size(12.dp)
+                                            .rotate(if (sourceExpanded) 270f else 90f))
                                 }
                             }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            DropdownMenu(
+                                expanded = sourceExpanded,
+                                onDismissRequest = { sourceExpanded = false },
+                                modifier = Modifier.width(fieldWidth).heightIn(max = 320.dp)
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "当前任务", fontSize = 12.sp,
+                                            fontWeight = if (currentSource == null) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (currentSource == null) Color(AppPalette.PRIMARY)
+                                            else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = { sourceTask = null; query = ""; sourceExpanded = false },
+                                    trailingIcon = if (currentSource == null) {
+                                        { Text("✓", fontSize = 12.sp, color = Color(AppPalette.PRIMARY)) }
+                                    } else null
+                                )
+                                sourceTasks.forEach { name ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                name, fontSize = 12.sp,
+                                                fontWeight = if (currentSource == name) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (currentSource == name) Color(AppPalette.PRIMARY)
+                                                else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        onClick = { sourceTask = name; query = ""; sourceExpanded = false },
+                                        trailingIcon = if (currentSource == name) {
+                                            { Text("✓", fontSize = 12.sp, color = Color(AppPalette.PRIMARY)) }
+                                        } else null
+                                    )
+                                }
+                            }
                         }
                     }
-                    if (filtered.isEmpty()) {
-                        Text(if (draft.assets.isEmpty()) "任务还没有素材，可以从相册导入第一张图片。" else "没有匹配的素材。",
-                            fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                }
+                DesignField("搜索素材名称", query, { query = it }, modifier = Modifier.padding(top = 8.dp), compact = true)
+                Column(Modifier.fillMaxWidth().height(listHeight).verticalScroll(rememberScrollState())
+                    .padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    when {
+                        currentSource != null && sourceLoading -> Row(
+                            Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp,
+                                color = Color(AppPalette.PRIMARY))
+                            Text("正在读取素材…", fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 8.dp))
+                        }
+                        currentSource != null && sourceError != null -> Text(sourceError.orEmpty(),
+                            fontSize = 10.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp))
+                        else -> {
+                            filtered.chunked(2).forEach { pair ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    pair.forEach { info ->
+                                        val active = currentSource == null &&
+                                            selected.removePrefix("images/") == info.file.name
+                                        Surface(
+                                            modifier = Modifier.weight(1f)
+                                                .clickable(enabled = !running && !copying) {
+                                                    if (currentSource == null) {
+                                                        setImage(target, info.file.name)
+                                                        draft.imageTarget = null
+                                                    } else if (!copying) {
+                                                        // 其他任务素材：先复制到当前任务，再把实际文件名写入节点。
+                                                        copying = true
+                                                        val origin = currentSource
+                                                        lifecycleScope.launch {
+                                                            val copied = try {
+                                                                withContext(Dispatchers.IO) {
+                                                                    TaskManager.copyImage(
+                                                                        info.file,
+                                                                        TaskManager.imagesDir(this@FlowEditorActivity, taskName)
+                                                                    )
+                                                                }
+                                                            } catch (error: CancellationException) {
+                                                                throw error
+                                                            } catch (error: Exception) {
+                                                                copying = false
+                                                                toast(error.message ?: "复制素材失败", long = true)
+                                                                return@launch
+                                                            }
+                                                            copying = false
+                                                            refreshAssets()
+                                                            if (draft.imageTarget != target) return@launch
+                                                            setImage(target, copied.file.name)
+                                                            draft.imageTarget = null
+                                                            val message = when {
+                                                                copied.reused -> "当前任务已有相同素材，已选用 ${copied.file.name}"
+                                                                copied.file.name == info.file.name ->
+                                                                    "已从「$origin」复制素材 ${copied.file.name}"
+                                                                else -> "已从「$origin」复制并另存为 ${copied.file.name}"
+                                                            }
+                                                            toast(message)
+                                                        }
+                                                    }
+                                                },
+                                            color = if (active) Color(AppPalette.PRIMARY_CONTAINER) else MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                1.dp,
+                                                if (active) Color(AppPalette.PRIMARY) else MaterialTheme.colorScheme.outlineVariant
+                                            )
+                                        ) {
+                                            Column(Modifier.padding(7.dp)) {
+                                                Box(Modifier.fillMaxWidth().height(70.dp)
+                                                    .background(Color(AppPalette.SURFACE_CONTAINER), RoundedCornerShape(8.dp)),
+                                                    contentAlignment = Alignment.Center) {
+                                                    AssetThumbnail(info.file, info.file.lastModified(), info.sizeBytes,
+                                                        Modifier.size(66.dp))
+                                                }
+                                                Text(info.file.name, fontSize = 8.5.sp, lineHeight = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(top = 5.dp))
+                                                Text("${info.dimensionText()} · ${info.sizeText()}", fontSize = 7.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                            if (filtered.isEmpty()) {
+                                Text(
+                                    when {
+                                        query.isNotBlank() -> "没有匹配的素材。"
+                                        currentSource == null -> "当前任务还没有素材，可以从相册导入第一张图片。"
+                                        else -> "任务「$currentSource」还没有素材。"
+                                    },
+                                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp)
+                                )
+                            }
+                        }
                     }
                 }
-                SecondaryAction(if (draft.importing) "正在导入…" else "从相册导入", enabled = !draft.importing && !running) {
+                SecondaryAction(if (draft.importing || copying) "正在处理…" else "从相册导入",
+                    enabled = !draft.importing && !copying && !running) {
                     launchImageImport()
                 }
                 Spacer(Modifier.height(18.dp))

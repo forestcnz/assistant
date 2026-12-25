@@ -529,6 +529,9 @@ body.dragging-module .drop-zone::after { color: var(--orange); }
 .asset-choice img { object-fit: contain; }
 .asset-choice strong { padding: 8px; }
 .asset-choice:hover { border-color: var(--orange); }
+.asset-picker-body { display: grid; gap: 10px; }
+.asset-picker-body .field, .asset-picker-body .settings-hint { margin-top: 0; }
+.asset-picker-body .assets-grid { grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr)); }
 .assets-empty { padding: 24px 14px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); text-align: center; background: var(--paper); }
 .assets-empty button { margin-top: 10px; }
 .history-list { border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }

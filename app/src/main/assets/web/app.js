@@ -694,7 +694,10 @@
     }
     if (type === "sequence") node.children = [];
     if (type === "condition") {
-      Object.assign(node.props, { conditionKind: "image", conditionValue: "", combine: "single", click: false });
+      Object.assign(node.props, {
+        conditionKind: "image", conditionValue: "", combine: "single", click: false,
+        offsetX: 0, offsetY: 0
+      });
       node.then = [];
       node.else = [];
     }
@@ -828,7 +831,7 @@
       case "swipe": return `滑动 ${p.duration || 300} ms`;
       case "gesture": return `${(p.points || []).length} 个轨迹点 · ${p.duration || 300} ms`;
       case "wait": return `等待 ${p.duration || 1000} ms`;
-      case "condition": return `${p.conditionKind === "text" ? "文字存在" : "图片存在"} · ${p.conditionValue || "未设置"}${(p.combine || "single") === "single" && p.click ? " · 命中后点击" : ""}`;
+      case "condition": return `${p.conditionKind === "text" ? "文字存在" : "图片存在"} · ${p.conditionValue || "未设置"}${(p.combine || "single") === "single" && p.click ? ` · 命中后点击${clickOffsetText(p)}` : ""}`;
       case "image": return `${p.asset || "未选择素材"} · ${p.onMatch === "click" ? `命中后点击${clickOffsetText(p)}` : "仅识别"}`;
       case "imageNearCenter": return `${p.asset || "未选择素材"} · 取离屏幕中心最近 · ${p.onMatch === "click" ? `命中后点击${clickOffsetText(p)}` : "仅识别"}`;
       case "text": return `查找「${p.text || "未填写"}」 · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
@@ -867,6 +870,11 @@
 
   function assetPreviewUrl(asset, version = assets?.find(item => item.name === asset)?.version) {
     return `${assetUrl(asset)}?v=${encodeURIComponent(version || "")}.${assetRevision}`;
+  }
+
+  function taskAssetPreviewUrl(taskName, asset) {
+    const name = asset.name.replace(/^images[\\/]/, "");
+    return `/api/tasks/${encodeURIComponent(taskName)}/images/${encodeURIComponent(name)}?v=${encodeURIComponent(asset.version || "")}.${assetRevision}`;
   }
 
   function historyAssetUrl(id) {
@@ -1658,7 +1666,13 @@
     }
     if (allowClick && !combined && (p.combine || "single") === "single") {
       html += choiceField("命中后点击", "click", [["false", "不点击"], ["true", "点击命中位置"]], p.click ? "true" : "false");
-      if (p.click) html += fieldNote("发现该条件元素后会先点击它，再执行「如果」分支。");
+      if (p.click) {
+        html += fieldPair(
+          numberField("点击偏移 X", "offsetX", p.offsetX || 0, null, -2000),
+          numberField("点击偏移 Y", "offsetY", p.offsetY || 0, null, -2000)
+        );
+        html += fieldNote("发现该条件元素后会先点击它，再执行「如果」分支。正数向右 / 向下偏移，负数向左 / 向上偏移。");
+      }
     }
     return html;
   }
@@ -2773,29 +2787,111 @@
     renderFlowEditor();
   }
 
+  function assetPickerSubtitle(key) {
+    return key === "asset" ? "找图或等待步骤"
+      : key.startsWith("multiAsset:") ? `多图匹配 · 图片 ${Number(key.split(":")[1]) + 1}`
+      : key.startsWith("switchAsset:") ? `图片分支 · 命中图片 ${Number(key.split(":")[1]) + 1}`
+      : key === "secondValue" ? "第二项图片条件" : "第一项图片条件";
+  }
+
   function chooseTaskAsset(nodeId, key) {
     perform(async () => {
-      await loadAssets();
-      if (!assets) throw new Error(assetsError);
-      if (!assets.length) return toast("当前任务没有图片，请先上传");
+      await Promise.all([loadAssets(), loadTasks()]);
+      const currentLabel = current.templateId ? "当前模板" : "当前任务";
+      // 模板编辑时所有任务都可作为来源；普通任务编辑时排除自身。
+      const otherTasks = tasks.filter(task => current.templateId || task.name !== current.name);
+      const options = [
+        `<option value="__current__">${currentLabel}「${esc(current.name)}」${assets ? `（${assets.length} 张）` : ""}</option>`,
+        ...otherTasks.map(task =>
+          `<option value="task:${esc(task.name)}">其他任务「${esc(task.name)}」（${Number(task.imageCount) || 0} 张）</option>`)
+      ].join("");
       showModal(`
         <div class="modal-head">
-          <div><h3>选择任务素材</h3><p>${key === "asset" ? "找图或等待步骤" : key.startsWith("multiAsset:") ? `多图匹配 · 图片 ${Number(key.split(":")[1]) + 1}` : key.startsWith("switchAsset:") ? `图片分支 · 命中图片 ${Number(key.split(":")[1]) + 1}` : key === "secondValue" ? "第二项图片条件" : "第一项图片条件"}</p></div>
+          <div><h3>选择图片素材</h3><p>${assetPickerSubtitle(key)}</p></div>
           <button class="modal-close" data-close-modal aria-label="关闭">×</button>
         </div>
-        <div class="modal-body assets-grid">${assets.map(asset => `
-          <button class="asset-card asset-choice" data-use-asset="${esc(asset.name)}">
-            <img src="${esc(assetPreviewUrl(asset.name, asset.version))}" alt="" loading="lazy">
+        <div class="modal-body asset-picker-body">
+          <label class="field asset-source-field"><span>素材来源</span>
+            <select class="input" id="asset-source-select">${options}</select>
+          </label>
+          <p class="settings-hint asset-source-hint" id="asset-source-hint" hidden>选用其他任务的图片会复制到${currentLabel}，不会修改原任务；同名图片会另存。</p>
+          <div id="asset-picker-content"></div>
+        </div>`, true);
+      const select = dom.modal.querySelector("#asset-source-select");
+      const hint = dom.modal.querySelector("#asset-source-hint");
+      const content = dom.modal.querySelector("#asset-picker-content");
+      let requestId = 0;
+
+      function renderPickerGrid(list, sourceTask) {
+        if (!list.length) {
+          content.innerHTML = `<div class="assets-empty">${sourceTask ? "该任务还没有图片素材" : `${currentLabel}还没有图片素材`}</div>`;
+          return;
+        }
+        content.innerHTML = `<div class="assets-grid">${list.map(asset => `
+          <button class="asset-card asset-choice" data-pick-task-asset="${esc(asset.name)}" data-pick-task-source="${esc(sourceTask)}">
+            <img src="${esc(sourceTask ? taskAssetPreviewUrl(sourceTask, asset) : assetPreviewUrl(asset.name, asset.version))}" alt="" loading="lazy">
             <strong>${esc(asset.name)}</strong>
-          </button>`).join("")}</div>`, true);
-      dom.modal.querySelectorAll("[data-use-asset]").forEach(button => {
-        button.onclick = () => {
+          </button>`).join("")}</div>`;
+      }
+
+      async function renderAssetSource() {
+        const source = select.value;
+        const sourceTask = source.startsWith("task:") ? source.slice("task:".length) : "";
+        hint.hidden = !sourceTask;
+        const id = ++requestId;
+        if (!sourceTask) {
+          if (assetsError) {
+            content.innerHTML = `<div class="assets-empty"><p>${esc(assetsError)}</p></div>`;
+          } else {
+            renderPickerGrid(assets || [], "");
+          }
+          return;
+        }
+        content.innerHTML = '<div class="assets-empty" role="status">正在加载素材…</div>';
+        try {
+          const result = await api(`/api/tasks/${encodeURIComponent(sourceTask)}/images`, { cache: "no-store" });
+          if (id !== requestId || select.value !== source) return;
+          renderPickerGrid(result.images || [], sourceTask);
+        } catch (error) {
+          if (id !== requestId || select.value !== source) return;
+          content.innerHTML = `<div class="assets-empty"><p>${esc(error.message)}</p></div>`;
+        }
+      }
+
+      select.onchange = () => { renderAssetSource(); };
+      content.onclick = event => {
+        const button = event.target.closest("[data-pick-task-asset]");
+        if (!button) return;
+        const assetName = button.dataset.pickTaskAsset;
+        const sourceTask = button.dataset.pickTaskSource;
+        if (!sourceTask) {
           const found = findNode(nodeId);
           if (!found) return;
-          assignNodeAsset(found.node, key, button.dataset.useAsset);
+          assignNodeAsset(found.node, key, assetName);
           closeModal();
-        };
-      });
+          return;
+        }
+        perform(async () => {
+          const result = await api(`${taskPath()}/images/copy`, {
+            method: "POST",
+            body: JSON.stringify({ sourceTask, name: assetName })
+          });
+          assets = null;
+          await loadAssets();
+          const found = findNode(nodeId);
+          if (!found) return;
+          assignNodeAsset(found.node, key, result.name);
+          closeModal();
+          const message = result.reused
+            ? `${currentLabel}已有相同素材，已选用 ${result.name}`
+            : result.name === assetName
+              ? `已从「${sourceTask}」复制素材 ${result.name}`
+              : `已从「${sourceTask}」复制并另存为 ${result.name}`;
+          toast(message);
+          await loadTasks();
+        });
+      };
+      renderAssetSource();
     });
   }
 

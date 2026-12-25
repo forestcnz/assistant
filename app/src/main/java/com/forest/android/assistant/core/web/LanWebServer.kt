@@ -421,6 +421,7 @@ private class EditorHttpServer(
             rest == listOf("validate") && session.method == Method.POST -> validateFlow(session)
             rest == listOf("images") && session.method == Method.GET -> listImages(taskName)
             rest == listOf("images") && session.method == Method.POST -> uploadImage(session, taskName)
+            rest == listOf("images", "copy") && session.method == Method.POST -> copyImage(session, taskName)
             rest.size == 3 && rest[0] == "images" && rest[2] == "crop" && session.method == Method.GET ->
                 cropPreview(taskName, rest[1])
             rest.size == 3 && rest[0] == "images" && rest[2] == "crop" && session.method == Method.POST ->
@@ -571,9 +572,27 @@ private class EditorHttpServer(
         val bytes = Base64.decode(encoded, Base64.DEFAULT)
         require(bytes.isNotEmpty()) { "图片内容为空" }
         val directory = TaskManager.imagesDir(context, taskName)
-        val safeName = uniqueImageName(directory, rawName)
+        val safeName = TaskManager.uniqueImageName(directory, rawName)
         writeAtomic(File(directory, safeName), bytes)
         return json(Response.Status.CREATED, JSONObject().put("name", safeName))
+    }
+
+    /** 从其他任务选取素材：复制到当前任务（或模板）的 images/ 目录，不修改来源任务。 */
+    private fun copyImage(session: IHTTPSession, taskName: String): Response {
+        requireIdle()
+        val request = jsonBody(session)
+        val sourceTask = request.optString("sourceTask").trim()
+        val name = request.optString("name").trim()
+        require(sourceTask.isNotEmpty()) { "来源任务不能为空" }
+        require(name.isNotEmpty()) { "来源素材不能为空" }
+        require(TaskManager.listTasks(context).any { it.name == sourceTask }) { "来源任务不存在" }
+        val source = imageFile(sourceTask, name)
+            ?: return json(Response.Status.NOT_FOUND, JSONObject().put("error", "来源素材不存在"))
+        val result = TaskManager.copyImage(source, TaskManager.imagesDir(context, taskName))
+        return json(
+            Response.Status.OK,
+            JSONObject().put("name", result.file.name).put("reused", result.reused)
+        )
     }
 
     private fun serveImage(taskName: String, fileName: String): Response {
@@ -773,25 +792,6 @@ private class EditorHttpServer(
             atomic.failWrite(stream)
             throw error
         }
-    }
-
-    private fun uniqueImageName(directory: File, rawName: String): String {
-        val fileName = File(rawName.substringAfterLast('/').substringAfterLast('\\')).name
-        val dot = fileName.lastIndexOf('.')
-        val rawBase = if (dot > 0) fileName.substring(0, dot) else fileName
-        val base = rawBase.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
-            .trim()
-            .take(100)
-            .ifBlank { "image" }
-        val rawExtension = if (dot > 0) fileName.substring(dot + 1) else "png"
-        val extension = rawExtension.takeIf { it.matches(Regex("[A-Za-z0-9]{1,10}")) }?.lowercase() ?: "png"
-        var candidate = "$base.$extension"
-        var index = 1
-        while (File(directory, candidate).exists()) {
-            candidate = "${base}_$index.$extension"
-            index++
-        }
-        return candidate
     }
 
     private fun mimeType(extension: String): String = when (extension.lowercase()) {

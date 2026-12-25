@@ -82,6 +82,7 @@ object FlowModuleCatalog {
             "condition" -> {
                 props.put("conditionKind", "image").put("conditionValue", "")
                     .put("combine", "single").put("click", false)
+                    .put("offsetX", 0).put("offsetY", 0)
                 node.put("then", JSONArray())
                 node.put("else", JSONArray())
             }
@@ -187,7 +188,8 @@ object FlowModuleCatalog {
             "log" -> props.optString("text").ifBlank { "输出运行信息" }
             "toastLog" -> props.optString("text").ifBlank { "弹窗提示" }
             "condition" -> conditionSummary(props) +
-                if (props.optString("combine", "single") == "single" && props.optBoolean("click", false)) " · 命中后点击" else ""
+                if (props.optString("combine", "single") == "single" && props.optBoolean("click", false))
+                    " · 命中后点击" + clickOffsetSummary(props) else ""
             "waitCondition" -> conditionSummary(props) + " · 超时 ${props.optInt("timeout", 10000)} ms"
             "image" -> imageLabel(props.optString("asset")) + " · " +
                 if (props.optString("onMatch", "recognize") == "click") "命中后点击" + clickOffsetSummary(props) else "仅识别"
