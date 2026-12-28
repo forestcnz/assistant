@@ -42,6 +42,11 @@ internal fun MainActivity.editTask(name: String) {
         .putExtra(ScriptEditorActivity.EXTRA_ERROR_MSG, err?.message))
 }
 
+/** 打开常用模板管理页。 */
+internal fun MainActivity.openTemplateManager() {
+    startActivity(Intent(this, TemplateManagerActivity::class.java))
+}
+
 /** 流程任务的主编辑入口：打开原生步骤编辑器。 */
 internal fun MainActivity.editFlow(name: String) {
     if (!com.forest.android.assistant.core.flow.FlowCompiler.isVisual(this, name)) {

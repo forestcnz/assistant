@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.*
 import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
 import com.forest.android.assistant.MainActivity
 import com.forest.android.assistant.openFloatingTasks
+import com.forest.android.assistant.openTemplateManager
 import com.forest.android.assistant.R
 import com.forest.android.assistant.ui.*
 import com.forest.android.assistant.core.engine.ScriptRunner
@@ -241,6 +242,11 @@ private fun MainActivity.TaskListSection(runState: ScriptRunner.RunState, modifi
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     QuickEntry("导入与导出", R.drawable.ic_import, Modifier.weight(1f)) { showTransferDialog = true }
                     QuickEntry("悬浮任务面板", R.drawable.ic_floaty, Modifier.weight(1f)) { openFloatingTasks() }
+                }
+            }
+            item {
+                QuickEntry("模板管理", R.drawable.ic_flow, Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    openTemplateManager()
                 }
             }
         }

@@ -1,5 +1,6 @@
 package com.forest.android.assistant
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -59,6 +60,7 @@ import com.forest.android.assistant.core.flow.FlowCompiler
 import com.forest.android.assistant.core.flow.FlowDocument
 import com.forest.android.assistant.core.flow.FlowModuleCatalog
 import com.forest.android.assistant.core.flow.FlowSnippets
+import com.forest.android.assistant.core.flow.FlowTemplates
 import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.ui.ActionSheet
 import com.forest.android.assistant.ui.AppBackButton
@@ -104,6 +106,9 @@ internal data class FlowImageTarget(
 /** 拖拽落点提示样式：插入行整行高亮，步骤行在顶部或底部画插入线。 */
 private enum class FlowDropIndicator { BEFORE, AFTER, INSERT }
 
+/** 原生模块库顶部分类：基础模块、常用模板与录制代码片段。 */
+private enum class FlowLibraryTab { MODULES, TEMPLATES, SNIPPETS }
+
 /** 一次拖拽解析出的合法落点；index 沿用移动前列表下标，与 FlowDocument.moveTo 一致。 */
 private data class FlowDropTarget(
     val parentId: String?,
@@ -139,6 +144,17 @@ internal class FlowEditorDraft : ViewModel() {
     var snippets by mutableStateOf(emptyList<FlowSnippets.Info>())
     var snippetsLoading by mutableStateOf(false)
     var snippetsError by mutableStateOf<String?>(null)
+    /** 原生模块库里的常用模板列表与加载状态。 */
+    var templates by mutableStateOf(emptyList<FlowTemplates.Info>())
+    var templatesLoading by mutableStateOf(false)
+    var templatesError by mutableStateOf<String?>(null)
+    /** 模板模式下用于并发保存校验的版本号与名称。 */
+    var templateRevision by mutableStateOf(0L)
+    var templateName by mutableStateOf("")
+    /** 选中步骤「保存为模板」时的节点与表单状态。 */
+    var templateSaveNodeId by mutableStateOf<String?>(null)
+    var templateSaveBusy by mutableStateOf(false)
+    var templateSaveError by mutableStateOf<String?>(null)
     var importing by mutableStateOf(false)
     /** 当前会话折叠的容器 ID；只影响大纲显示，不写入 flow.json。 */
     var collapsedIds by mutableStateOf<Set<String>>(emptySet())
@@ -156,15 +172,23 @@ class FlowEditorActivity : ComponentActivity() {
 
     internal val draft by lazy { ViewModelProvider(this)[FlowEditorDraft::class.java] }
     internal val taskName: String by lazy { intent.getStringExtra(EXTRA_TASK).orEmpty() }
+    /** 传入模板 ID 时编辑 .flow-templates/<id>/，否则编辑普通流程任务。 */
+    internal val templateId: String? by lazy { intent.getStringExtra(EXTRA_TEMPLATE)?.takeIf { it.isNotBlank() } }
+    internal val resourceName: String by lazy { templateId?.let { FlowTemplates.resourceName(it) } ?: taskName }
+    internal val editorName: String get() = if (templateId != null) draft.templateName.ifBlank { "模板" } else taskName
 
     private val importImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
         importPickedImage(uri)
     }
 
+    private val templateManagerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        lifecycleScope.launch { loadTemplates() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (draft.taskName.isBlank()) draft.taskName = taskName
+        if (draft.taskName.isBlank()) draft.taskName = resourceName
         setContent {
             ScriptTheme {
                 FlowEditorScreen()
@@ -176,29 +200,42 @@ class FlowEditorActivity : ComponentActivity() {
     private suspend fun loadDocument() {
         draft.loading = true
         draft.error = null
+        val editingTemplate = templateId
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val file = FlowCompiler.sourceFile(this@FlowEditorActivity, taskName)
-                check(file.isFile) { "这个任务不是流程任务，可能已转为普通脚本。" }
-                val document = FlowDocument.parse(file.readText())
-                document to file.lastModified()
+                if (editingTemplate != null) {
+                    val info = FlowTemplates.get(this@FlowEditorActivity, editingTemplate)
+                    val file = FlowCompiler.sourceFile(this@FlowEditorActivity, FlowTemplates.resourceName(editingTemplate))
+                    check(file.isFile) { "模板流程不存在，请刷新后重试。" }
+                    val document = FlowDocument.parse(file.readText())
+                    Triple(document, file.lastModified(), info)
+                } else {
+                    val file = FlowCompiler.sourceFile(this@FlowEditorActivity, taskName)
+                    check(file.isFile) { "这个任务不是流程任务，可能已转为普通脚本。" }
+                    val document = FlowDocument.parse(file.readText())
+                    Triple(document, file.lastModified(), null)
+                }
             }
         }
-        result.onSuccess { (document, modified) ->
+        result.onSuccess { (document, modified, template) ->
             draft.document = document
             draft.sourceModified = modified
+            if (template != null) {
+                draft.templateRevision = template.revision
+                draft.templateName = template.name
+            }
             draft.loaded = true
             draft.loading = false
             draft.collapsedIds = emptySet()
             refreshAssets()
         }.onFailure {
-            draft.error = it.message ?: "读取流程失败"
+            draft.error = it.message ?: if (editingTemplate != null) "读取模板失败" else "读取流程失败"
             draft.loading = false
         }
     }
 
     internal suspend fun refreshAssets() {
-        val list = withContext(Dispatchers.IO) { TaskManager.imageInfos(this@FlowEditorActivity, taskName) }
+        val list = withContext(Dispatchers.IO) { TaskManager.imageInfos(this@FlowEditorActivity, resourceName) }
         draft.assets = list
     }
 
@@ -212,15 +249,29 @@ class FlowEditorActivity : ComponentActivity() {
         draft.snippetsLoading = false
     }
 
-    /** 把片段插入指定位置；素材先复制到当前任务，再为节点生成新 ID。 */
+    /** 读取常用模板库；原生流程编辑器模块库切到模板页时调用。 */
+    internal suspend fun loadTemplates() {
+        draft.templatesLoading = true
+        draft.templatesError = null
+        val result = withContext(Dispatchers.IO) { runCatching { FlowTemplates.list(this@FlowEditorActivity) } }
+        result.onSuccess { draft.templates = it }
+            .onFailure { draft.templatesError = it.message ?: "读取模板失败" }
+        draft.templatesLoading = false
+    }
+
+    /** 把片段插入指定位置；素材先复制到当前任务或模板，再为节点生成新 ID。 */
     private fun insertSnippet(target: FlowInsertTarget, info: FlowSnippets.Info) {
         if (ScriptRunner.state.value.running) {
             toast("请先停止运行")
             return
         }
+        val currentTemplate = templateId
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { FlowSnippets.insert(this@FlowEditorActivity, info.id, taskName, null) }
+                runCatching {
+                    FlowSnippets.insert(this@FlowEditorActivity, info.id,
+                        if (currentTemplate == null) taskName else null, currentTemplate)
+                }
             }
             result.onSuccess { document ->
                 val nodes = document.optJSONArray("nodes") ?: JSONArray()
@@ -243,6 +294,67 @@ class FlowEditorActivity : ComponentActivity() {
                     }
                 }
             }.onFailure { toast(it.message ?: "插入代码片段失败", long = true) }
+        }
+    }
+
+    /** 把常用模板插入指定位置；按原结构插入，不额外包裹顺序组。 */
+    private fun insertTemplate(target: FlowInsertTarget, info: FlowTemplates.Info) {
+        if (ScriptRunner.state.value.running) {
+            toast("请先停止运行")
+            return
+        }
+        val currentTemplate = templateId
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    FlowTemplates.insert(this@FlowEditorActivity, info.id,
+                        if (currentTemplate == null) taskName else null, currentTemplate)
+                }
+            }
+            result.onSuccess { document ->
+                val nodes = document.optJSONArray("nodes") ?: JSONArray()
+                if (nodes.length() == 0) {
+                    toast("模板中没有可插入的步骤")
+                    return@onSuccess
+                }
+                var firstId: String? = null
+                val added = mutate { current ->
+                    val inserted = current.insertAll(target.parentId, target.slot, target.index, nodes)
+                    firstId = inserted.firstOrNull()?.node?.optString("id")
+                }
+                if (added) {
+                    draft.insertTarget = null
+                    expandPath(target.parentId)
+                    refreshAssets()
+                    firstId?.let { draft.outlineFocusId = it }
+                    toast("已插入模板「${info.name}」")
+                }
+            }.onFailure { toast(it.message ?: "插入模板失败", long = true) }
+        }
+    }
+
+    /** 把当前选中的步骤（含子树）保存为常用模板，素材从当前任务或模板复制。 */
+    private fun saveNodeAsTemplate(nodeId: String, name: String, description: String) {
+        if (draft.templateSaveBusy) return
+        val node = draft.document?.find(nodeId)?.node ?: return
+        draft.templateSaveBusy = true
+        draft.templateSaveError = null
+        val source = JSONObject().put("schemaVersion", 1)
+            .put("nodes", JSONArray().put(JSONObject(node.toString()))).toString()
+        val sourceTask = if (templateId == null) taskName else null
+        val sourceTemplate = templateId
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    FlowTemplates.create(this@FlowEditorActivity, name, description, source, sourceTask, sourceTemplate)
+                }
+            }
+            draft.templateSaveBusy = false
+            result.onSuccess { info ->
+                draft.templateSaveNodeId = null
+                draft.templateSaveError = null
+                toast("已保存为模板「${info.name}」")
+            }.onFailure { draft.templateSaveError = it.message ?: "保存模板失败" }
         }
     }
 
@@ -287,18 +399,29 @@ class FlowEditorActivity : ComponentActivity() {
         draft.saving = true
         val source = document.serialize()
         val expected = draft.sourceModified
+        val editingTemplate = templateId
+        val expectedRevision = draft.templateRevision
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    FlowCompiler.save(this@FlowEditorActivity, taskName, source, expected)
-                    FlowCompiler.sourceModified(this@FlowEditorActivity, taskName)
+                    if (editingTemplate != null) {
+                        val info = FlowTemplates.save(this@FlowEditorActivity, editingTemplate, expectedRevision, source)
+                        info to FlowCompiler.sourceModified(this@FlowEditorActivity, resourceName)
+                    } else {
+                        FlowCompiler.save(this@FlowEditorActivity, taskName, source, expected)
+                        null to FlowCompiler.sourceModified(this@FlowEditorActivity, taskName)
+                    }
                 }
             }
             draft.saving = false
-            result.onSuccess { modified ->
+            result.onSuccess { (info, modified) ->
+                if (info != null) {
+                    draft.templateRevision = info.revision
+                    draft.templateName = info.name
+                }
                 draft.sourceModified = modified
                 draft.dirty = false
-                toast("已保存流程")
+                toast(if (editingTemplate != null) "已保存模板" else "已保存流程")
             }.onFailure {
                 val message = it.message.orEmpty()
                 toast(
@@ -313,9 +436,26 @@ class FlowEditorActivity : ComponentActivity() {
 
     private fun importPickedImage(uri: Uri) {
         val target = draft.pendingImageTarget ?: draft.imageTarget
+        val editingTemplate = templateId
+        val expectedRevision = draft.templateRevision
         draft.importing = true
         lifecycleScope.launch {
-            val file = withContext(Dispatchers.IO) { TaskManager.importImage(this@FlowEditorActivity, taskName, uri) }
+            val file = withContext(Dispatchers.IO) {
+                TaskManager.importImage(this@FlowEditorActivity, resourceName, uri)
+            }
+            if (file != null && editingTemplate != null) {
+                // 模板图片变更会推进版本号，避免随后保存流程时误判为其他端修改。
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        FlowTemplates.touch(this@FlowEditorActivity, editingTemplate, expectedRevision)
+                    }
+                }.onSuccess {
+                    draft.templateRevision = it.revision
+                    draft.templateName = it.name
+                }.onFailure {
+                    toast(it.message ?: "模板已被修改，请重新打开后再保存", long = true)
+                }
+            }
             refreshAssets()
             draft.importing = false
             if (file == null) {
@@ -415,9 +555,10 @@ class FlowEditorActivity : ComponentActivity() {
                         },
                         title = {
                             Column(Modifier.padding(start = 8.dp)) {
-                                Text("流程编辑", fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+                                Text(if (templateId != null) "模板编辑" else "流程编辑",
+                                    fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "$taskName · " + when {
+                                    "$editorName · " + when {
                                         running && runState.paused -> "已暂停 · 只读"
                                         running -> "运行中 · 只读"
                                         draft.dirty -> "有未保存修改"
@@ -442,7 +583,7 @@ class FlowEditorActivity : ComponentActivity() {
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        if (draft.saving) "保存中…" else "保存",
+                                        if (draft.saving) "保存中…" else if (templateId != null) "保存模板" else "保存",
                                         fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
                                         color = if (canSave) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -638,6 +779,29 @@ class FlowEditorActivity : ComponentActivity() {
         draft.moveId?.let { id -> MoveNodeSheet(id, running) }
         draft.deleteId?.let { id -> DeleteNodeDialog(id, running) }
         draft.imageTarget?.let { target -> ImagePickerSheet(target, running) }
+        draft.templateSaveNodeId?.let { nodeId ->
+            val node = draft.document?.find(nodeId)?.node
+            if (node == null) {
+                LaunchedEffect(nodeId) { draft.templateSaveNodeId = null }
+            } else {
+                TemplateInfoSheet(
+                    title = "保存为模板",
+                    subtitle = "保存后可在模块库「常用模板」中插入，所有任务均可使用。",
+                    initialName = stepTitle(node).take(50),
+                    initialDescription = "",
+                    confirmLabel = "保存模板",
+                    busy = draft.templateSaveBusy,
+                    error = draft.templateSaveError,
+                    onDismiss = {
+                        if (!draft.templateSaveBusy) {
+                            draft.templateSaveNodeId = null
+                            draft.templateSaveError = null
+                        }
+                    },
+                    onConfirm = { name, description -> saveNodeAsTemplate(nodeId, name, description) }
+                )
+            }
+        }
         if (draft.showLeaveDialog) {
             ConfirmActionSheet(
                 title = "还有未保存的修改",
@@ -878,10 +1042,17 @@ class FlowEditorActivity : ComponentActivity() {
     private fun ModuleLibrarySheet(target: FlowInsertTarget, running: Boolean) {
         val document = draft.document ?: return
         val definitions = FlowModuleCatalog.all.filter { it.category == draft.libraryCategory }
-        var showSnippets by remember { mutableStateOf(false) }
-        // 首次切到片段页时加载手机端保存的录制片段，避免打开模块库就做磁盘读取。
-        LaunchedEffect(showSnippets) {
-            if (showSnippets) loadSnippets()
+        var libraryTab by remember { mutableStateOf(FlowLibraryTab.MODULES) }
+        var deletingSnippet by remember { mutableStateOf<FlowSnippets.Info?>(null) }
+        var snippetDeleteBusy by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        // 切到模板或片段页时再读取本机数据，避免打开模块库就做磁盘读取。
+        LaunchedEffect(libraryTab) {
+            when (libraryTab) {
+                FlowLibraryTab.TEMPLATES -> loadTemplates()
+                FlowLibraryTab.SNIPPETS -> loadSnippets()
+                FlowLibraryTab.MODULES -> Unit
+            }
         }
         ModalBottomSheet(
             onDismissRequest = { draft.insertTarget = null },
@@ -898,9 +1069,9 @@ class FlowEditorActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FlowModuleCatalog.Category.entries.forEach { category ->
                         FilterChip(
-                            selected = !showSnippets && draft.libraryCategory == category,
+                            selected = libraryTab == FlowLibraryTab.MODULES && draft.libraryCategory == category,
                             onClick = {
-                                showSnippets = false
+                                libraryTab = FlowLibraryTab.MODULES
                                 draft.libraryCategory = category
                             },
                             colors = flowFilterChipColors(),
@@ -908,16 +1079,22 @@ class FlowEditorActivity : ComponentActivity() {
                         )
                     }
                     FilterChip(
-                        selected = showSnippets,
-                        onClick = { showSnippets = true },
+                        selected = libraryTab == FlowLibraryTab.TEMPLATES,
+                        onClick = { libraryTab = FlowLibraryTab.TEMPLATES },
+                        colors = flowFilterChipColors(),
+                        label = { Text("常用模板", fontSize = 10.sp) }
+                    )
+                    FilterChip(
+                        selected = libraryTab == FlowLibraryTab.SNIPPETS,
+                        onClick = { libraryTab = FlowLibraryTab.SNIPPETS },
                         colors = flowFilterChipColors(),
                         label = { Text("代码片段", fontSize = 10.sp) }
                     )
                 }
                 Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())
                     .padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    if (showSnippets) {
-                        when {
+                    when (libraryTab) {
+                        FlowLibraryTab.SNIPPETS -> when {
                             draft.snippetsLoading -> Row(
                                 Modifier.fillMaxWidth().padding(vertical = 22.dp),
                                 horizontalArrangement = Arrangement.Center,
@@ -935,9 +1112,9 @@ class FlowEditorActivity : ComponentActivity() {
                             ) {
                                 Text(draft.snippetsError.orEmpty(), fontSize = 10.sp, lineHeight = 15.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                TextButton(onClick = {
-                                    this@FlowEditorActivity.lifecycleScope.launch { loadSnippets() }
-                                }) { Text("重试", fontSize = 11.sp) }
+                                TextButton(onClick = { scope.launch { loadSnippets() } }) {
+                                    Text("重试", fontSize = 11.sp)
+                                }
                             }
                             draft.snippets.isEmpty() -> Text(
                                 "暂无代码片段。录制完成后保存为代码片段，即可在这里插入到当前流程。",
@@ -948,7 +1125,8 @@ class FlowEditorActivity : ComponentActivity() {
                             else -> draft.snippets.chunked(2).forEach { pair ->
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                     pair.forEach { info ->
-                                        SnippetCard(info, running, Modifier.weight(1f)) {
+                                        SnippetCard(info, running, Modifier.weight(1f),
+                                            onDelete = { deletingSnippet = info }) {
                                             insertSnippet(target, info)
                                         }
                                     }
@@ -956,8 +1134,55 @@ class FlowEditorActivity : ComponentActivity() {
                                 }
                             }
                         }
-                    } else {
-                        definitions.chunked(2).forEach { pair ->
+                        FlowLibraryTab.TEMPLATES -> {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${draft.templates.size} 个模板 · 点击插入当前位置", fontSize = 8.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    templateManagerLauncher.launch(Intent(this@FlowEditorActivity, TemplateManagerActivity::class.java))
+                                }) { Text("管理模板", fontSize = 10.sp) }
+                            }
+                            when {
+                                draft.templatesLoading -> Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp,
+                                        color = Color(AppPalette.PRIMARY))
+                                    Text("正在读取模板…", fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 8.dp))
+                                }
+                                draft.templatesError != null -> Column(
+                                    Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(draft.templatesError.orEmpty(), fontSize = 10.sp, lineHeight = 15.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    TextButton(onClick = { scope.launch { loadTemplates() } }) {
+                                        Text("重试", fontSize = 11.sp)
+                                    }
+                                }
+                                draft.templates.isEmpty() -> Text(
+                                    "暂无常用模板。在任务步骤操作里选择「保存为模板」，或点「管理模板」新建。",
+                                    fontSize = 10.sp, lineHeight = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 10.dp)
+                                )
+                                else -> draft.templates.chunked(2).forEach { pair ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        pair.forEach { info ->
+                                            TemplateCard(info, running, Modifier.weight(1f)) {
+                                                insertTemplate(target, info)
+                                            }
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                        FlowLibraryTab.MODULES -> definitions.chunked(2).forEach { pair ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 pair.forEach { definition ->
                                     val allowed = document.canInsert(definition.type, target.parentId, target.slot)
@@ -971,12 +1196,39 @@ class FlowEditorActivity : ComponentActivity() {
                     }
                 }
                 Text(
-                    "锚点、异常兜底只能放在主流程顶层；退出循环和进入下一轮只能放在循环内。不满足条件的模块会置灰；代码片段会用顺序组包裹后整段插入当前位置。",
+                    "锚点、异常兜底只能放在主流程顶层；退出循环和进入下一轮只能放在循环内。不满足条件的模块会置灰；代码片段会用顺序组包裹后整段插入当前位置，常用模板按原有结构插入。",
                     fontSize = 8.5.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp)
                 )
                 Spacer(Modifier.height(12.dp))
             }
+        }
+        deletingSnippet?.let { info ->
+            AlertDialog(
+                onDismissRequest = { if (!snippetDeleteBusy) deletingSnippet = null },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = { Text("删除代码片段") },
+                text = { Text("确定删除「${info.name}」？已插入任务中的步骤会保留。此操作无法撤销。") },
+                confirmButton = {
+                    TextButton(enabled = !snippetDeleteBusy, onClick = {
+                        if (snippetDeleteBusy) return@TextButton
+                        snippetDeleteBusy = true
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { FlowSnippets.delete(this@FlowEditorActivity, info.id, info.revision) }
+                            }
+                            snippetDeleteBusy = false
+                            deletingSnippet = null
+                            result.onSuccess { toast("已删除代码片段「${info.name}」") }
+                                .onFailure { toast(it.message ?: "删除代码片段失败", long = true) }
+                            loadSnippets()
+                        }
+                    }) { Text(if (snippetDeleteBusy) "正在删除…" else "删除", color = Color(AppPalette.ERROR)) }
+                },
+                dismissButton = {
+                    TextButton(enabled = !snippetDeleteBusy, onClick = { deletingSnippet = null }) { Text("取消") }
+                }
+            )
         }
     }
 
@@ -1012,6 +1264,42 @@ class FlowEditorActivity : ComponentActivity() {
         info: FlowSnippets.Info,
         running: Boolean,
         modifier: Modifier = Modifier,
+        onDelete: () -> Unit,
+        onClick: () -> Unit
+    ) {
+        Surface(
+            modifier = modifier.alpha(if (info.nodeCount > 0) 1f else .45f)
+                .clickable(enabled = info.nodeCount > 0 && !running, onClick = onClick),
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(12.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(Modifier.padding(start = 8.dp, top = 6.dp, bottom = 6.dp, end = 2.dp), verticalAlignment = Alignment.Top) {
+                FlowIconTile("gesture", small = true)
+                Column(Modifier.weight(1f).padding(start = 8.dp, top = 1.dp)) {
+                    Text(info.name, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        info.description.ifBlank { "${info.nodeCount} 个步骤" },
+                        fontSize = 7.8.sp, lineHeight = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
+                    )
+                }
+                TextButton(
+                    onClick = onDelete,
+                    contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 28.dp)
+                ) { Text("删除", fontSize = 8.sp, color = Color(AppPalette.ERROR)) }
+            }
+        }
+    }
+
+    @Composable
+    private fun TemplateCard(
+        info: FlowTemplates.Info,
+        running: Boolean,
+        modifier: Modifier = Modifier,
         onClick: () -> Unit
     ) {
         Surface(
@@ -1022,12 +1310,14 @@ class FlowEditorActivity : ComponentActivity() {
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.Top) {
-                FlowIconTile("gesture", small = true)
-                Column(Modifier.padding(start = 8.dp, top = 1.dp)) {
+                FlowIconTile("sequence", small = true)
+                Column(Modifier.weight(1f).padding(start = 8.dp, top = 1.dp)) {
                     Text(info.name, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        info.description.ifBlank { "${info.nodeCount} 个步骤" },
+                        info.description.ifBlank {
+                            if (info.nodeCount > 0) "${info.nodeCount} 个步骤" else "空模板，请在模板管理中编辑"
+                        },
                         fontSize = 7.8.sp, lineHeight = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
@@ -1095,6 +1385,12 @@ class FlowEditorActivity : ComponentActivity() {
                     draft.moveId = id
                 }
                 if (type != "switchCase") {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    FlowActionRow("保存为模板", R.drawable.ic_flow, enabled = !running) {
+                        draft.actionId = null
+                        draft.templateSaveError = null
+                        draft.templateSaveNodeId = id
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     FlowActionRow("删除步骤", R.drawable.ic_stop, enabled = !running, danger = true) {
                         draft.actionId = null
@@ -1202,6 +1498,7 @@ class FlowEditorActivity : ComponentActivity() {
         var copying by remember { mutableStateOf(false) }
         var sourceExpanded by remember { mutableStateOf(false) }
         val selected = imageValue(target)
+        val currentLabel = if (templateId != null) "当前模板" else "当前任务"
         // 固定素材列表高度，切换来源任务或切换加载状态时弹窗整体高度保持不变。
         val listHeight = (LocalConfiguration.current.screenHeightDp * 0.34f).dp.coerceIn(200.dp, 320.dp)
         val currentSource = sourceTask
@@ -1248,8 +1545,8 @@ class FlowEditorActivity : ComponentActivity() {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
                 Text("选择图片素材", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    if (currentSource == null) "当前任务 · images/ · ${draft.assets.size} 张"
-                    else "来自任务「$currentSource」· ${sourceAssets.size} 张 · 选择后复制到当前任务",
+                    if (currentSource == null) "$currentLabel · images/ · ${draft.assets.size} 张"
+                    else "来自任务「$currentSource」· ${sourceAssets.size} 张 · 选择后复制到$currentLabel",
                     fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp)
                 )
@@ -1271,7 +1568,7 @@ class FlowEditorActivity : ComponentActivity() {
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        if (currentSource == null) "当前任务" else currentSource,
+                                        if (currentSource == null) currentLabel else currentSource,
                                         fontSize = 12.sp, fontWeight = FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
@@ -1289,7 +1586,7 @@ class FlowEditorActivity : ComponentActivity() {
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            "当前任务", fontSize = 12.sp,
+                                            currentLabel, fontSize = 12.sp,
                                             fontWeight = if (currentSource == null) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (currentSource == null) Color(AppPalette.PRIMARY)
                                             else MaterialTheme.colorScheme.onSurface
@@ -1352,15 +1649,16 @@ class FlowEditorActivity : ComponentActivity() {
                                                         setImage(target, info.file.name)
                                                         draft.imageTarget = null
                                                     } else if (!copying) {
-                                                        // 其他任务素材：先复制到当前任务，再把实际文件名写入节点。
+                                                        // 其他任务素材：先复制到当前任务或模板，再把实际文件名写入节点。
                                                         copying = true
                                                         val origin = currentSource
+                                                        val expectedRevision = draft.templateRevision
                                                         lifecycleScope.launch {
                                                             val copied = try {
                                                                 withContext(Dispatchers.IO) {
                                                                     TaskManager.copyImage(
                                                                         info.file,
-                                                                        TaskManager.imagesDir(this@FlowEditorActivity, taskName)
+                                                                        TaskManager.imagesDir(this@FlowEditorActivity, resourceName)
                                                                     )
                                                                 }
                                                             } catch (error: CancellationException) {
@@ -1370,13 +1668,31 @@ class FlowEditorActivity : ComponentActivity() {
                                                                 toast(error.message ?: "复制素材失败", long = true)
                                                                 return@launch
                                                             }
+                                                            val editingTemplate = templateId
+                                                            if (editingTemplate != null) {
+                                                                // 模板素材变更推进版本号，避免随后保存流程时冲突。
+                                                                runCatching {
+                                                                    withContext(Dispatchers.IO) {
+                                                                        FlowTemplates.touch(
+                                                                            this@FlowEditorActivity,
+                                                                            editingTemplate,
+                                                                            expectedRevision
+                                                                        )
+                                                                    }
+                                                                }.onSuccess {
+                                                                    draft.templateRevision = it.revision
+                                                                    draft.templateName = it.name
+                                                                }.onFailure {
+                                                                    toast(it.message ?: "模板已被修改，请重新打开后再保存", long = true)
+                                                                }
+                                                            }
                                                             copying = false
                                                             refreshAssets()
                                                             if (draft.imageTarget != target) return@launch
                                                             setImage(target, copied.file.name)
                                                             draft.imageTarget = null
                                                             val message = when {
-                                                                copied.reused -> "当前任务已有相同素材，已选用 ${copied.file.name}"
+                                                                copied.reused -> "${currentLabel}已有相同素材，已选用 ${copied.file.name}"
                                                                 copied.file.name == info.file.name ->
                                                                     "已从「$origin」复制素材 ${copied.file.name}"
                                                                 else -> "已从「$origin」复制并另存为 ${copied.file.name}"
@@ -1414,7 +1730,7 @@ class FlowEditorActivity : ComponentActivity() {
                                 Text(
                                     when {
                                         query.isNotBlank() -> "没有匹配的素材。"
-                                        currentSource == null -> "当前任务还没有素材，可以从相册导入第一张图片。"
+                                        currentSource == null -> "${currentLabel}还没有素材，可以从相册导入第一张图片。"
                                         else -> "任务「$currentSource」还没有素材。"
                                     },
                                     fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1616,6 +1932,7 @@ class FlowEditorActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_TASK = "task_name"
+        const val EXTRA_TEMPLATE = "template_id"
     }
 }
 

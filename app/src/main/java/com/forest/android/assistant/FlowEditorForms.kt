@@ -69,7 +69,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                     title = {
                         Column(Modifier.padding(start = 8.dp)) {
                             Text("步骤参数", fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
-                            Text("$taskName · ${FlowModuleCatalog.displayName(node)}",
+                            Text("$editorName · ${FlowModuleCatalog.displayName(node)}",
                                 fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -98,8 +98,8 @@ object FlowTemplates {
         get(context, id)
     }
 
-    fun touch(context: Context, id: String): Info = synchronized(TaskManager) {
-        val info = get(context, id)
+    fun touch(context: Context, id: String, expectedRevision: Long? = null): Info = synchronized(TaskManager) {
+        val info = if (expectedRevision != null) checked(context, id, expectedRevision) else get(context, id)
         val file = File(directory(context, id), "config.json")
         write(file, JSONObject(file.readText()).put("revision", info.revision + 1).toString(2))
         get(context, id)

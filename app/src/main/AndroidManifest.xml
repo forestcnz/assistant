@@ -75,6 +75,11 @@
             android:name=".FlowEditorActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <!-- 常用模板管理：新建、编辑名称与说明、删除并进入模板流程编辑 -->
+        <activity
+            android:name=".TemplateManagerActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <!-- 无障碍服务：仅用于手势派发（坐标点击/滑动/手势），不做控件解析 -->
         <service
             android:name=".core.gesture.ScriptAccessibilityService"
