@@ -41,6 +41,7 @@ object FlowModuleCatalog {
         Definition("break", "break", null, "退出循环", "跳出最近一层循环", Category.CONTROL),
         Definition("continue", "continue", null, "进入下一轮", "跳过本轮余下步骤", Category.CONTROL),
         Definition("endRound", "endRound", null, "结束本轮", "完成当前整任务轮次", Category.CONTROL),
+        Definition("pause", "pause", null, "暂停运行", "暂停等待手动继续", Category.CONTROL),
         Definition("stop", "stop", null, "停止运行", "终止后续任务", Category.CONTROL),
 
         Definition("image", "image", null, "找图", "匹配图片并返回位置", Category.SCREEN),
@@ -119,6 +120,7 @@ object FlowModuleCatalog {
                     .put("missLimit", 0).put("onMiss", "skip")
             }
             "anchor" -> props.put("name", "锚点1")
+            "pause" -> props.put("text", "").put("toast", true)
             "onError" -> {
                 props.put("mode", "stop").put("retries", 1).put("delay", 1000)
                 node.put("children", JSONArray())
@@ -153,7 +155,11 @@ object FlowModuleCatalog {
         return when (type) {
             "switchCase" -> "命中分支 - " + imageLabel(props.optString("asset"))
             "anchor" -> "锚点 - " + props.optString("name").ifBlank { "未命名" }
-            "onError" -> "异常兜底 - " + if (props.optString("mode", "stop") == "restart") "出错后重跑" else "出错后停止"
+            "onError" -> "异常兜底 - " + when (props.optString("mode", "stop")) {
+                "restart" -> "出错后重跑"
+                "pause" -> "出错后暂停"
+                else -> "出错后停止"
+            }
             "gesture" -> "轨迹手势"
             "repeat" -> {
                 val key = when (props.optString("mode", "count")) {
@@ -209,9 +215,12 @@ object FlowModuleCatalog {
                 (if (props.has("duration")) " · 按下 ${props.optInt("duration", 50)} ms" else "")
             "repeatClick" -> "连点 ${props.optInt("count", 3)} 次 · X ${props.optInt("x", 0)} / Y ${props.optInt("y", 0)}"
             "anchor" -> "跳转目标：${props.optString("name").ifBlank { "未命名" }}"
-            "onError" -> if (props.optString("mode", "stop") == "restart")
-                "出错时执行 $children 个步骤后重跑 ${props.optInt("retries", 1)} 次"
-            else "出错时执行 $children 个步骤后停止"
+            "onError" -> when (props.optString("mode", "stop")) {
+                "restart" -> "出错时执行 $children 个步骤后重跑 ${props.optInt("retries", 1)} 次"
+                "pause" -> "出错时执行 $children 个步骤后暂停（继续后重跑 ${props.optInt("retries", 1)} 次）"
+                else -> "出错时执行 $children 个步骤后停止"
+            }
+            "pause" -> props.optString("text").ifBlank { "暂停任务，点击继续后往下执行" }
             "stop" -> "停止当前任务与剩余队列"
             "continue" -> "跳过本轮余下步骤"
             "break" -> "退出最近一层循环"
@@ -234,7 +243,7 @@ object FlowModuleCatalog {
     /** 原生编辑器当前完整支持的参数模块。 */
     fun supported(type: String): Boolean = type in setOf(
         "click", "swipe", "wait", "log", "toastLog", "repeatClick", "sequence", "repeat", "condition",
-        "break", "continue", "endRound", "stop", "anchor", "onError",
+        "break", "continue", "endRound", "pause", "stop", "anchor", "onError",
         "image", "imageNearCenter", "text", "waitCondition", "waitImageAppear", "waitImageGone", "waitClick", "multiImage"
     )
 

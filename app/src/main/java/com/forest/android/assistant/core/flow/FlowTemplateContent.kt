@@ -18,7 +18,7 @@ object FlowTemplateContent {
             "image", "imageNearCenter", "text", "waitCondition", "waitImageAppear", "waitImageGone", "multiImage",
             "waitClick", "waitStable", "imageSwitch", "switchCase", "dialogClear", "repeatClick", "waitEvent",
             "anchor", "onError",
-            "break", "continue", "endRound", "stop"
+            "break", "continue", "endRound", "pause", "stop"
         )
         fun visit(nodes: JSONArray, depth: Int) {
             require(depth <= 18) { "模板嵌套层级过深" }

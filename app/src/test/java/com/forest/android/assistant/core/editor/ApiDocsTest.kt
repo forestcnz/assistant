@@ -36,6 +36,8 @@ class ApiDocsTest {
         val dts = ApiDocs.buildDts()
         assertFalse(Regex("declare function \\w+\\.").containsMatchIn(dts))
         assertTrue(dts.contains("declare function sleep(ms: any): any;"))
+        assertTrue(dts.contains("declare function pause(msg?: any, toast?: any): any;"))
+        assertTrue(ApiDocs.suggestions("pau").any { it.name == "pause" })
         assertTrue(dts.contains("findTextContains(image: any, text: string, options?: OcrOptions): OcrItem | null;"))
         assertTrue(dts.contains("region?: [number, number, number, number]"))
         assertTrue(dts.contains("interface OcrItem extends Rect"))

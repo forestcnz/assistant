@@ -39,7 +39,9 @@ object ScriptEngine {
         val captureScreen: () -> Bitmap?,
         val restrictImagePaths: Boolean = false,
         /** 停帧重试：要求一帧晚于当前时刻的新画面；未提供时退回 captureScreen */
-        val captureScreenFresh: () -> Bitmap? = captureScreen
+        val captureScreenFresh: () -> Bitmap? = captureScreen,
+        /** 脚本内主动请求暂停（pause() / __flowPause()）时的宿主回调；未提供时由引擎本地暂停 */
+        val onPauseRequested: ((reason: String, showToast: Boolean) -> Unit)? = null
     )
 
     enum class OutcomeKind { FINISHED, EXITED, STOPPED, ERROR }
@@ -60,10 +62,12 @@ object ScriptEngine {
     /** 停止请求抛出的专用异常（悬浮条停止按钮/超时保护），按用户停止处理 */
     private class ScriptStoppedException : RuntimeException("脚本被停止")
 
-    /** 单次运行的取消会话：绑定函数内的阻塞循环轮询此标志实现快速中断 */
+    /** 单次运行的取消与暂停会话：绑定函数内的阻塞循环轮询此标志实现快速中断/挂起 */
     private class Session(
         /** 运行所在协程的 Job（测试环境可能为 null） */
         val job: Job?,
+        /** 暂停与逻辑时钟控制器 */
+        val pauseController: PauseController,
         /** 宿主的总运行时长到期后，即使 VM 尚未附加也应立即停止。 */
         val deadlineReached: () -> Boolean
     ) {
@@ -90,12 +94,13 @@ object ScriptEngine {
         }
 
         /**
-         * 置停止标志并请求中断 VM。
+         * 先唤醒可能暂停等待中的线程，再置停止标志并请求中断 VM。
          * interruptEvaluation() 内部有锁，不应在调用方线程（可能是主线程）直接等待，
          * 因此由独立线程执行；VM 已销毁时该调用无副作用。
          */
         @Synchronized
         fun cancel() {
+            pauseController.stop()
             cancelled = true
             val vm = runtime ?: return
             Thread {
@@ -119,8 +124,13 @@ object ScriptEngine {
      * 执行脚本并阻塞至结束（挂起函数，宿主取消协程亦可中断）。
      * 绑定函数同步阻塞执行引擎线程，与脚本顺序执行语义一致。
      */
-    suspend fun execute(env: ScriptEnv, script: String, deadlineReached: () -> Boolean = { false }): RunOutcome {
-        val session = Session(coroutineContext[Job], deadlineReached)
+    suspend fun execute(
+        env: ScriptEnv,
+        script: String,
+        pauseController: PauseController = PauseController(),
+        deadlineReached: () -> Boolean = { false }
+    ): RunOutcome {
+        val session = Session(coroutineContext[Job], pauseController, deadlineReached)
         activeSession = session
         val outcome: RunOutcome = try {
             ImageApi.debugLogger = { level, msg -> env.onLog(level, msg) }
@@ -128,11 +138,11 @@ object ScriptEngine {
             quickJs {
                 session.attach(this)
                 try {
-                    checkStop(session)
+                    checkPauseAndStop(session)
                     defineGlobals(session, env)
                     // 末尾补 undefined 丢弃脚本完成值：否则函数/对象结果会走类型转换而报错
                     evaluate<JsObject?>(PRELUDE + ScriptApiExtensions.PRELUDE + DISCARD_RESULT, "prelude.js")
-                    checkStop(session)
+                    checkPauseAndStop(session)
                     evaluate<JsObject?>(script + DISCARD_RESULT, env.scriptPath)
                     checkStop(session)
                     RunOutcome(OutcomeKind.FINISHED)
@@ -227,17 +237,39 @@ object ScriptEngine {
             throw ScriptStoppedException()
     }
 
+    /** 检查停止与暂停标志：暂停时阻塞当前引擎线程直到恢复或停止。 */
+    private fun checkPauseAndStop(session: Session) {
+        checkStop(session)
+        session.pauseController.awaitIfPausedOrThrow(
+            externalStop = { session.cancelled || session.job?.isActive == false || session.deadlineReached() }
+        ) {
+            throw ScriptStoppedException()
+        }
+    }
+
     /** 注入全局 Bridge：JS 函数名 → Kotlin 实现（全部同步绑定） */
     private fun QuickJs.defineGlobals(session: Session, env: ScriptEnv) {
-        // 带停止检查的绑定注册：每个绑定函数入口先查停止标志。
+        // 带停止与暂停检查的绑定注册：每个绑定函数入口与出口先查停止/暂停状态。
         // interruptEvaluation() 只能中断 JS 字节码执行，无法打断已经进入的 Kotlin 原生调用
         // （截屏/找图/OCR/手势等待）；因此两层机制并存：
         // 1) VM 中断负责纯 JS 忙循环，毫秒级生效；
-        // 2) 绑定入口检查保证原生调用返回后立刻停止，不再继续跑本轮剩余步骤。
+        // 2) 绑定入口/出口检查保证原生调用返回后立刻停止或挂起，不再继续跑本轮剩余步骤。
         fun guard(name: String, block: (args: Array<Any?>) -> Any?) {
             function(name) { args ->
-                checkStop(session)
-                block(args).also { checkStop(session) }
+                checkPauseAndStop(session)
+                block(args).also { checkPauseAndStop(session) }
+            }
+        }
+
+        fun triggerPause(args: Array<Any?>) {
+            val reason = args.getOrNull(0)?.toString().orEmpty()
+            val showToast = (args.getOrNull(1) as? Boolean) ?: true
+            val callback = env.onPauseRequested
+            if (callback != null) {
+                callback(reason, showToast)
+            } else if (session.pauseController.pause()) {
+                env.onLog('I', if (reason.isBlank()) "⏸ 脚本已暂停" else "⏸ 脚本已暂停：$reason")
+                if (showToast) env.onToast(reason.ifBlank { "脚本已暂停" })
             }
         }
 
@@ -246,7 +278,7 @@ object ScriptEngine {
             val ms = (args.getOrNull(0) as? Number)?.toLong() ?: 0L
             var remaining = ms.coerceAtLeast(0)
             while (remaining > 0) {
-                checkStop(session)
+                checkPauseAndStop(session)
                 val step = if (remaining > 50) 50 else remaining
                 Thread.sleep(step)
                 remaining -= step
@@ -261,11 +293,19 @@ object ScriptEngine {
         guard("exit") { _ ->
             throw ScriptExitException()
         }
+        guard("pause") { args ->
+            triggerPause(args)
+            null
+        }
+        guard("__flowPause") { args ->
+            triggerPause(args)
+            null
+        }
         guard("__flowStop") { _ ->
             ScriptRunner.stop()
             throw ScriptStoppedException()
         }
-        guard("__flowNow") { _ -> android.os.SystemClock.elapsedRealtime() }
+        guard("__flowNow") { _ -> session.pauseController.logicalNowMs() }
         guard("__flowRunning") { _ -> !ScriptRunner.isStopRequested() }
         guard("__flowNode") { args ->
             ScriptRunner.setFlowNode(args.getOrNull(0)?.toString().orEmpty())
@@ -289,10 +329,10 @@ object ScriptEngine {
             val timeoutMs = (args.getOrNull(0) as? Number)?.toLong() ?: 0L
             if (GestureClient.available()) return@guard true
             env.onLog('I', "等待无障碍服务开启…")
-            val start = System.currentTimeMillis()
+            val start = session.pauseController.logicalNowMs()
             while (!GestureClient.available()) {
-                checkStop(session)
-                if (System.currentTimeMillis() - start >= timeoutMs) {
+                checkPauseAndStop(session)
+                if (session.pauseController.logicalNowMs() - start >= timeoutMs) {
                     env.onLog('W', "无障碍服务未开启，坐标操作将返回 false")
                     return@guard false
                 }

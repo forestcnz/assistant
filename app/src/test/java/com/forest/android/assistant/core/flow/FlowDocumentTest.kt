@@ -239,4 +239,25 @@ class FlowDocumentTest {
         assertTrue(script.contains("click(960, 540, 50)"))
         assertTrue(script.contains("toastLog(\"流程运行完成\");"))
     }
+
+    @Test
+    fun pauseModuleCreatesValidatesAndSummarizes() {
+        val document = FlowDocument.parse(document())
+        val pause = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("pause"))
+        assertTrue(FlowModuleCatalog.supported("pause"))
+        assertTrue(document.canInsert("pause", null, "children"))
+        assertEquals("暂停任务，点击继续后往下执行", FlowModuleCatalog.summary(pause))
+        FlowModuleCatalog.putProperty(pause, "text", "手动处理验证码")
+        FlowModuleCatalog.putProperty(pause, "toast", false)
+        assertEquals("手动处理验证码", FlowModuleCatalog.summary(pause))
+        document.insert(null, "children", 0, pause)
+        document.validate()
+        val script = FlowCompiler.compile(document.json)
+        assertTrue(script.contains("__flowPause(\"手动处理验证码\", false);"))
+
+        val err = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("onError"))
+        FlowModuleCatalog.putProperty(err, "mode", "pause")
+        assertEquals("异常兜底 - 出错后暂停", FlowModuleCatalog.displayName(err))
+        assertTrue(FlowModuleCatalog.summary(err).contains("暂停"))
+    }
 }

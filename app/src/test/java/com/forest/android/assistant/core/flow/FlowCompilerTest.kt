@@ -454,4 +454,51 @@ class FlowCompilerTest {
             )
         }
     }
+
+    @Test
+    fun compilesPauseNodeAndFailurePauseActions() {
+        val script = FlowCompiler.compile(document(
+            node("p1", "pause", JSONObject().put("text", "请手动过验证").put("toast", false)),
+            node("img", "image", JSONObject().put("asset", "btn.png").put("onMiss", "pause_retry")),
+            node("txt", "text", JSONObject().put("text", "确认").put("onMiss", "pause")),
+            node("rc", "repeatClick", JSONObject().put("x", 10).put("y", 20).put("count", 3).put("failure", "pause_retry")),
+            node("wc", "waitClick", JSONObject().put("asset", "ok.png").put("failure", "pause_retry")),
+            node("dc", "dialogClear", JSONObject()
+                .put("images", JSONArray().put(JSONObject().put("asset", "x.png").put("threshold", 0.9)))
+                .put("clickFailure", "pause"))
+        ))
+
+        assertTrue(script.contains("__flowPause(\"请手动过验证\", false);"))
+        assertTrue(script.contains("__flow_img_retry: while (true) {"))
+        assertTrue(script.contains("{ __flowPause(\"识别未命中，已暂停\", true); continue __flow_img_retry; }"))
+        assertTrue(script.contains("if (!__flow_txt) __flowPause(\"识别未命中，已暂停\", true);"))
+        assertTrue(script.contains("__flow_rc_retry: while (true) {"))
+        assertTrue(script.contains("{ __flowPause(\"操作失败，已暂停\", true); continue __flow_rc_retry; }"))
+        assertTrue(script.contains("failure: \"pause_retry\""))
+        assertTrue(script.contains("if (options.failure === 'pause_retry') { __flowPause('点击失败，已暂停', true); retries = 0; continue; }"))
+        assertTrue(script.contains("\"pause\""))
+        assertTrue(script.contains("if (clickFailure === 'pause') __flowPause('点击失败，已暂停', true);"))
+    }
+
+    @Test
+    fun compilesErrorHandlerPauseMode() {
+        val handler = JSONObject().put("id", "recover").put("type", "onError")
+            .put("props", JSONObject().put("mode", "pause").put("retries", 2).put("delay", 500))
+            .put("children", JSONArray().put(node("tip", "log", JSONObject().put("text", "准备暂停"))))
+        val script = FlowCompiler.compile(document(
+            node("tap", "click", JSONObject().put("x", 10).put("y", 20).put("failure", "stop")),
+            handler
+        ))
+
+        assertTrue(script.contains("var __flowRecoveryMode = \"pause\";"))
+        assertTrue(script.contains("var __flowRecoveryLimit = 3;"))
+        assertTrue(script.contains("if (__flowRecoveryMode === 'pause') {"))
+        assertTrue(script.contains("__flowPause('流程异常已暂停：' + __flowErrorMsg, true);"))
+        assertThrows(IllegalArgumentException::class.java) {
+            FlowCompiler.compile(document(
+                JSONObject().put("id", "bad").put("type", "onError")
+                    .put("props", JSONObject().put("mode", "invalid"))
+            ))
+        }
+    }
 }

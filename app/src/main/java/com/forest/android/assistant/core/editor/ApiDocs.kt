@@ -28,6 +28,7 @@ object ApiDocs {
         Item("sleep", "sleep(ms)", "sleep(1000);", "同步休眠"),
         Item("random", "random(min, max)", "random(1, 10)", "[min, max] 随机整数"),
         Item("exit", "exit()", "exit();", "结束当前脚本"),
+        Item("pause", "pause([msg, toast])", "pause(\"请手动处理后继续\");", "暂停当前任务，等待手动继续"),
         Item("log", "log(msg)", "log(\"\");", "控制台输出"),
         Item("toastLog", "toastLog(msg)", "toastLog(\"\");", "Toast + 控制台输出"),
         Item("click", "click(x, y[, duration])", "click(540, 1200);", "坐标点击（默认 30ms）"),

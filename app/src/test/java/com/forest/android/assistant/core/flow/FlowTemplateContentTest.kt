@@ -158,4 +158,12 @@ class FlowTemplateContentTest {
         }
     }
 
+    @Test fun parsesAndPreviewsTemplatesContainingPause() {
+        val pause = JSONObject().put("id", "pause1").put("type", "pause")
+            .put("props", JSONObject().put("text", "请继续").put("toast", true))
+        val parsed = FlowTemplateContent.parse(document(pause).toString())
+        val preview = FlowTemplateContent.preview(parsed)
+        assertTrue(preview.contains("__flowPause(\"请继续\", true);"))
+    }
+
 }

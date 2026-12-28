@@ -62,6 +62,7 @@
       ["break", "退出循环", "跳出最近一层"],
       ["continue", "进入下一轮", "跳过本轮余下步骤"],
       ["endRound", "结束本轮", "完成当前整任务轮次"],
+      ["pause", "暂停运行", "等待手动继续"],
       ["stop", "停止运行", "终止后续任务"]
     ],
     screen: [
@@ -772,6 +773,7 @@
       });
     }
     if (type === "anchor") node.props.name = "锚点1";
+    if (type === "pause") Object.assign(node.props, { text: "", toast: true });
     if (type === "onError") {
       Object.assign(node.props, { mode: "stop", retries: 1, delay: 1000 });
       node.children = [];
@@ -809,7 +811,10 @@
       return `命中分支 - ${name || "未选择图片"}`;
     }
     if (node.type === "anchor") return `锚点 - ${String(nodeProperties(node).name || "未命名")}`;
-    if (node.type === "onError") return `异常兜底 - ${nodeProperties(node).mode === "restart" ? "出错后重跑" : "出错后停止"}`;
+    if (node.type === "onError") {
+      const m = nodeProperties(node).mode;
+      return `异常兜底 - ${m === "restart" ? "出错后重跑" : m === "pause" ? "出错后暂停" : "出错后停止"}`;
+    }
     const key = node.type === "repeat" ? `repeat:${nodeProperties(node).mode || "count"}` : node.type;
     const moduleName = catalogFlat.find(def => def[0] === key)?.[1] || node.type;
     return `${moduleName} - ${node.title || moduleName}`;
@@ -852,9 +857,12 @@
       case "anchor": return `跳转目标：${p.name || "未命名"}`;
       case "onError": return p.mode === "restart"
         ? `出错时执行 ${(node.children || []).length} 个步骤后重跑 ${p.retries ?? 1} 次`
-        : `出错时执行 ${(node.children || []).length} 个步骤后停止`;
+        : p.mode === "pause"
+          ? `出错时执行 ${(node.children || []).length} 个步骤后暂停（继续后重跑 ${p.retries ?? 1} 次）`
+          : `出错时执行 ${(node.children || []).length} 个步骤后停止`;
       case "log": return p.text || "记录日志";
       case "toastLog": return p.text || "弹窗提示";
+      case "pause": return p.text || "暂停任务，点击继续后往下执行";
       case "stop": return "停止当前任务与剩余队列";
       case "continue": return "跳过本轮余下步骤";
       case "break": return "退出最近一层循环";
@@ -908,7 +916,7 @@
   }
 
   function nodeSymbol(type) {
-    return ({ click: "⌖", swipe: "↗", gesture: "〰", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", imageNearCenter: "◎", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", multiImage: "▦", sequence: "≡", log: "≡", toastLog: "💬", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
+    return ({ click: "⌖", swipe: "↗", gesture: "〰", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", imageNearCenter: "◎", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", multiImage: "▦", sequence: "≡", log: "≡", toastLog: "💬", pause: "⏸", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
   }
 
   function listAt(parentId, slot) {
@@ -1413,7 +1421,7 @@
       fields += numberField("重试间隔 ms", "retryGap", p.retryGap ?? 300);
       fields += fieldNote("未命中上限 0 表示不限；点击失败会先重新定位，再按失败重试次数整体重试。");
       fields += choiceField("未命中时", "onMiss", [["stop", "停止报错"], ["skip", "记录跳过"], ["continue", "继续下一步"], ...failureActions()], p.onMiss || "skip");
-      fields += choiceField("重定位后仍点击失败", "failure", [["stop", "停止报错"], ["skip", "记录跳过"]], p.failure || "skip");
+      fields += choiceField("重定位后仍点击失败", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ["pause_retry", "暂停后重试"], ["pause", "暂停后继续"]], p.failure || "skip");
     }
     if (node.type === "waitStable") {
       fields += textField("检测区域 [X,Y,宽,高]", "region", p.region || "");
@@ -1469,7 +1477,7 @@
       fields += fieldNote("最长运行和点击上限填 0 表示不限制。");
       fields += choiceField("每次点击后", "afterClick", [["wait", "固定时长"], ["stable", "等界面稳定"]], p.afterClick || "wait");
       fields += numberField("点击后等待 ms", "afterWait", p.afterWait ?? 300);
-      fields += choiceField("点击失败", "clickFailure", [["skip", "跳过继续"], ["stop", "停止报错"]], p.clickFailure || "skip");
+      fields += choiceField("点击失败", "clickFailure", [["skip", "跳过继续"], ["stop", "停止报错"], ["pause", "暂停后继续"]], p.clickFailure || "skip");
       fields += choiceField("结束后", "onDone", [["continue", "继续下一步"], ["stop", "停止任务"]], p.onDone || "continue");
     }
     if (node.type === "repeatClick") {
@@ -1512,13 +1520,18 @@
       fields += textField("锚点名称", "name", p.name || "");
       fields += fieldNote("锚点只能放在主流程顶层；失败处理里的「跳转」会从这里继续往下执行。");
     }
+    if (node.type === "pause") {
+      fields += textField("暂停提示（选填）", "text", p.text || "");
+      fields += choiceField("屏幕短提示", "toast", [["true", "弹出提示"], ["false", "仅日志提示"]], p.toast === false ? "false" : "true");
+      fields += fieldNote("运行到此步骤会暂停任务并冻结计时；点击悬浮条、控制台或通知栏的「继续」后往下执行，点「停止」直接结束。");
+    }
     if (node.type === "onError") {
-      fields += choiceField("出错后", "mode", [["stop", "执行兜底步骤后停止"], ["restart", "执行兜底步骤后重跑"]], p.mode || "stop");
+      fields += choiceField("出错后", "mode", [["stop", "执行兜底步骤后停止"], ["restart", "执行兜底步骤后重跑"], ["pause", "执行兜底步骤后暂停"]], p.mode || "stop");
       fields += fieldPair(
         numberField("重跑次数", "retries", p.retries ?? 1, 5),
         numberField("重跑前等待 ms", "delay", p.delay ?? 1000)
       );
-      fields += fieldNote("兜底步骤只在流程出错时执行，不参与正常顺序；素材缺失、截屏不可用这类错误不会触发兜底。");
+      fields += fieldNote("兜底步骤只在流程出错时执行，不参与正常顺序；选择「执行后暂停」时，处理完点击「继续」将回到开头重跑（受重跑次数限制）。素材缺失、截屏不可用这类错误不会触发兜底。");
     }
     if (["image", "imageNearCenter", "text"].includes(node.type)) {
       fields += textField("识别区域 [X,Y,宽,高]", "region", p.region || "");
@@ -1620,13 +1633,13 @@
     ).join("")}</div></div>`;
   }
 
-  /** 失败后的额外动作：回到流程开头，或跳到主流程顶层的锚点。 */
+  /** 失败后的额外动作：暂停后重试/继续、回到流程开头，或跳到主流程顶层的锚点。 */
   function failureActions() {
     const names = [...new Set((flow?.nodes || [])
       .filter(node => node.type === "anchor" && node.enabled !== false)
       .map(node => String(node.props?.name || "").trim())
       .filter(Boolean))];
-    return [["start", "回流程开头"], ...names.map(name => [`goto:${name}`, `跳转·${name}`])];
+    return [["pause_retry", "暂停后重试"], ["pause", "暂停后继续"], ["start", "回流程开头"], ...names.map(name => [`goto:${name}`, `跳转·${name}`])];
   }
 
   /** 通用失败重试设置，所有动作类步骤共用。 */
@@ -2742,7 +2755,7 @@
       value = Math.max(0, Math.min(100, Number(value) || 0)) / 100;
     }
     // 开关类属性由按钮的字符串取值传入，写入前转成布尔值
-    if (["stable", "click"].includes(key)) value = value === true || value === "true";
+    if (["stable", "click", "toast"].includes(key)) value = value === true || value === "true";
     setNodeProperty(found.node, key, value);
     if (rerender) renderFlowEditor();
   }

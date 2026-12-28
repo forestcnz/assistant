@@ -89,7 +89,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (running) {
-                RunningReadOnlyCard(node)
+                RunningReadOnlyCard(node, runState.paused)
             } else {
             ParamHeader(node, running)
             val type = node.optString("type")
@@ -177,6 +177,11 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                     "endRound" -> ParamSection("结束本轮") {
                         InfoNotice("结束当前整任务轮次；外层如果还有循环或队列，会按任务设置继续。", compact = true)
                     }
+                    "pause" -> ParamSection("暂停运行") {
+                        TextField(node, "text", "暂停提示（选填）", hint = "留空时使用默认提示，例如：请手动处理后点击继续")
+                        BoolRow(node, "toast", "暂停时弹出屏幕短提示", true)
+                        InfoNotice("运行到此步骤会暂停任务并冻结计时；点击悬浮条、控制台或通知栏的「继续」后往下执行，点「停止」直接结束。", compact = true)
+                    }
                     "stop" -> ParamSection("停止运行") {
                         InfoNotice("终止当前任务和后续队列，与任务运行设置里的停止行为一致。", compact = true)
                     }
@@ -186,12 +191,16 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                     }
                     "onError" -> {
                         ParamSection("异常兜底") {
-                            ChoiceRow(node, "mode", "出错后", listOf("stop" to "执行后停止", "restart" to "执行后重跑"), "stop")
+                            ChoiceRow(
+                                node, "mode", "出错后",
+                                listOf("stop" to "执行后停止", "restart" to "执行后重跑", "pause" to "执行后暂停"),
+                                "stop"
+                            )
                             FieldPair {
                                 NumberField(node, "retries", "重跑次数", 1, min = 0, max = 5, modifier = Modifier.weight(1f))
                                 NumberField(node, "delay", "重跑前等待 ms", 1000, min = 0, max = 60000, modifier = Modifier.weight(1f))
                             }
-                            InfoNotice("兜底步骤只在流程出错时执行，不参与正常顺序；素材缺失、截屏不可用不会触发兜底。", compact = true)
+                            InfoNotice("兜底步骤只在流程出错时执行，不参与正常顺序；选择「执行后暂停」时，处理完点击「继续」将回到开头重跑（受重跑次数限制）。素材缺失、截屏不可用不会触发兜底。", compact = true)
                         }
                     }
                     "image" -> ImageParams(node)
@@ -239,10 +248,14 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
 }
 
 @Composable
-private fun FlowEditorActivity.RunningReadOnlyCard(node: JSONObject) {
+private fun FlowEditorActivity.RunningReadOnlyCard(node: JSONObject, paused: Boolean) {
     @Suppress("UNUSED_VARIABLE") val flowTick = LocalFlowVersion.current
-    ParamSection("运行中 · 只读") {
-        InfoNotice("任务正在运行。为避免运行中的脚本与流程不一致，停止后才能修改参数。", warning = true, compact = true)
+    ParamSection(if (paused) "已暂停 · 只读" else "运行中 · 只读") {
+        InfoNotice(
+            if (paused) "任务已暂停。为避免恢复后脚本与流程不一致，停止后才能修改参数。"
+            else "任务正在运行。为避免运行中的脚本与流程不一致，停止后才能修改参数。",
+            warning = true, compact = true
+        )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             FlowIconTile(node.optString("type"), small = true)
             Column(Modifier.weight(1f).padding(start = 9.dp)) {
@@ -508,6 +521,8 @@ private fun FlowEditorActivity.FailureField(
     val options = buildList {
         if (includeContinue) add("continue" to "继续下一步")
         add("stop" to "停止报错")
+        add("pause_retry" to "暂停后重试")
+        add("pause" to "暂停后继续")
         if (includeSkip) add("skip" to "记录跳过")
         add("start" to "回到开头")
         anchors.forEach { add("goto:$it" to "跳转：$it") }
@@ -722,8 +737,11 @@ private fun FlowEditorActivity.WaitClickParams(node: JSONObject) {
     ParamSection {
         FailureField(node, "onMiss", "skip", label = "未命中时", includeContinue = true)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
-        ChoiceRow(node, "failure", "重定位后仍点击失败",
-            listOf("stop" to "停止报错", "skip" to "记录跳过"), "skip")
+        ChoiceRow(
+            node, "failure", "重定位后仍点击失败",
+            listOf("stop" to "停止报错", "skip" to "记录跳过", "pause_retry" to "暂停后重试", "pause" to "暂停后继续"),
+            "skip"
+        )
     }
 }
 

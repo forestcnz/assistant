@@ -418,6 +418,7 @@ class FlowEditorActivity : ComponentActivity() {
                                 Text("流程编辑", fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     "$taskName · " + when {
+                                        running && runState.paused -> "已暂停 · 只读"
                                         running -> "运行中 · 只读"
                                         draft.dirty -> "有未保存修改"
                                         else -> "已保存"
@@ -1631,6 +1632,7 @@ internal fun flowIcon(type: String): Int = when (type) {
     "multiImage", "dialogClear" -> R.drawable.ic_multi
     "text" -> R.drawable.ic_text
     "anchor" -> R.drawable.ic_anchor
+    "pause" -> R.drawable.ic_pause
     "onError" -> R.drawable.ic_stop
     "break", "continue", "endRound", "stop" -> R.drawable.ic_stop
     else -> R.drawable.ic_code
@@ -1644,7 +1646,7 @@ internal fun FlowIconTile(type: String, warning: Boolean = false, small: Boolean
     when {
         warning -> { bg = AppPalette.ERROR_CONTAINER; fg = AppPalette.ERROR }
         type in setOf("sequence", "log", "toastLog") -> { bg = AppPalette.SECONDARY_CONTAINER; fg = AppPalette.SUCCESS }
-        type in setOf("condition", "imageSwitch", "anchor") -> { bg = AppPalette.TERTIARY_CONTAINER; fg = AppPalette.TERTIARY }
+        type in setOf("condition", "imageSwitch", "anchor", "pause") -> { bg = AppPalette.TERTIARY_CONTAINER; fg = AppPalette.TERTIARY }
         type in setOf("onError", "stop", "break", "continue", "endRound") -> {
             bg = AppPalette.ERROR_CONTAINER; fg = AppPalette.ERROR
         }

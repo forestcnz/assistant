@@ -51,6 +51,58 @@ object RuntimeStopChecks {
 
         // 8) 停止后引擎仍可复用（activeSession 已清理）
         expectOutcome(baseDir, "after-stop.js", "var token = 1;", ScriptEngine.OutcomeKind.FINISHED)
+
+        // 9) 脚本内主动 pause() 可阻塞，恢复后继续完成
+        expectPauseThenAction(baseDir, "pause-resume.js", "log('before'); pause('check'); log('after');", resume = true)
+
+        // 10) 暂停态直接 cancel() 可立即以 STOPPED 结束，无死锁
+        expectPauseThenAction(baseDir, "pause-cancel.js", "pause('check'); log('unreachable');", resume = false)
+    }
+
+    private fun expectPauseThenAction(baseDir: File, name: String, script: String, resume: Boolean) {
+        val controller = PauseController()
+        val logs = mutableListOf<String>()
+        val result = AtomicReference<ScriptEngine.RunOutcome?>()
+        val failure = AtomicReference<Throwable?>()
+        val env = ScriptEngine.ScriptEnv(
+            scriptPath = File(baseDir, name).absolutePath,
+            onLog = { _, message -> synchronized(logs) { logs.add(message) } },
+            onToast = {},
+            openAccessibilitySettings = {},
+            requestScreenCapture = { false },
+            screenCaptureReady = { false },
+            captureScreen = { null }
+        )
+        val worker = Thread({
+            try {
+                result.set(runBlocking { ScriptEngine.execute(env, script, controller) })
+            } catch (e: Throwable) {
+                failure.set(e)
+            }
+        }, "runtime-check-$name").apply { isDaemon = true }
+
+        worker.start()
+        val deadline = System.currentTimeMillis() + 3_000
+        while (!controller.isPaused() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        check(controller.isPaused()) { "$name 未进入暂停态，日志=${synchronized(logs) { logs }}" }
+        if (resume) {
+            check(controller.resume()) { "$name 恢复失败" }
+        } else {
+            ScriptEngine.cancel()
+        }
+        worker.join(3_000)
+        check(!worker.isAlive) { "$name 未在 3000ms 内结束" }
+        failure.get()?.let { throw AssertionError("$name 抛出异常", it) }
+        val outcome = result.get() ?: error("$name 未取得运行结果")
+        val expected = if (resume) ScriptEngine.OutcomeKind.FINISHED else ScriptEngine.OutcomeKind.STOPPED
+        check(outcome.kind == expected) {
+            "$name 期望 $expected，实际 ${outcome.kind}，日志=${synchronized(logs) { logs }}"
+        }
+        if (resume) {
+            check(synchronized(logs) { logs.contains("after") }) { "$name 恢复后未执行后续语句" }
+        } else {
+            check(synchronized(logs) { !logs.contains("unreachable") }) { "$name 暂停取消后仍执行了后续语句" }
+        }
     }
 
     /** 运行脚本并断言它在限定时间内以 STOPPED 结束 */

@@ -64,7 +64,8 @@ object ScriptRunner {
         val roundTotal: Long? = null,
         val waitingUntilElapsed: Long = 0,
         val waitingForTask: String? = null,
-        val waitingForRound: Boolean = false
+        val waitingForRound: Boolean = false,
+        val paused: Boolean = false
     )
 
     private val _state = MutableStateFlow(RunState())
@@ -117,7 +118,13 @@ object ScriptRunner {
 
     private var job: Job? = null
     @Volatile private var runStopRequested: AtomicBoolean? = null
+    @Volatile private var activePauseController: PauseController? = null
+    @Volatile private var taskStartedLogicalMs: Long = 0L
     private var appContext: Context? = null
+
+    /** 当前任务扣除暂停耗时后的有效运行时长（ms）。 */
+    fun activeRunElapsedMs(): Long =
+        (activePauseController?.activeElapsedMs(taskStartedLogicalMs) ?: 0L).coerceAtLeast(0L)
 
     /** 进程重启后是否已从落盘日志回填日志页（只做一次） */
     private var logsRestored = false
@@ -134,6 +141,8 @@ object ScriptRunner {
     init {
         // 悬浮条[停止]按钮 → 中断脚本
         FloatyManager.onStopClicked = { stop() }
+        // 悬浮条[暂停/继续]按钮 → 切换运行态
+        FloatyManager.onPauseToggleClicked = { togglePause() }
         // 悬浮球面板选任务 → 按点选顺序依次运行（只选一个即普通运行）
         FloatyManager.onTasksSelected = { names -> appContext?.let { runQueue(it, names) } }
         // 悬浮球面板的[关闭悬浮窗]入口已移除；停止、隐藏及开关意愿统一由应用设置处理。
@@ -162,12 +171,26 @@ object ScriptRunner {
             consoleLines
         }
         ConsoleOverlay.onClear = { clearLogs() }
-        // 控制台底部运行态条：任务名 + 已运行时长；[停止] 与悬浮条等价
+        // 控制台底部运行态条：任务名 + 有效运行时长 + 暂停状态；[停止]/[暂停] 与悬浮条等价
         ConsoleOverlay.runningInfo = {
             val st = _state.value
-            if (st.running && st.taskName != null) st.taskName!! to runStartedAt else null
+            val taskName = st.taskName
+            if (st.running && taskName != null) taskName to runStartedAt else null
+        }
+        ConsoleOverlay.runningStatus = {
+            val st = _state.value
+            val taskName = st.taskName
+            if (st.running && taskName != null) {
+                ConsoleOverlay.RunningStatus(
+                    taskName = taskName,
+                    elapsedMs = activeRunElapsedMs(),
+                    paused = st.paused,
+                    progress = if (st.queueTotal > 1) "${st.queueIndex}/${st.queueTotal}" else null
+                )
+            } else null
         }
         ConsoleOverlay.onStop = { stop() }
+        ConsoleOverlay.onTogglePause = { togglePause() }
         // 控制台底部队列进度（如「2/3」）；单任务运行返回 null
         ConsoleOverlay.runningProgress = {
             val st = _state.value
@@ -316,8 +339,11 @@ object ScriptRunner {
         appContext = app
         val runJob = coroutineContext[Job]       // 供悬浮条/界面停止按钮取消整个队列
         val stopRequested = AtomicBoolean(false)
+        val controller = PauseController()
         job = runJob
         runStopRequested = stopRequested
+        activePauseController = controller
+        taskStartedLogicalMs = controller.logicalNowMs()
         _state.value = RunState(queue.first(), true, 1, queue.size, remainingTasks = queue.drop(1))
         val queueMode = queue.size > 1
         if (queueMode) addLog('I', "▶ 顺序执行 ${queue.size} 个任务：${queue.joinToString(" → ")}")
@@ -330,7 +356,10 @@ object ScriptRunner {
             val queueIntervalSec = TaskExecutionSettings.queueIntervalSec(app)
             for ((index, taskName) in queue.withIndex()) {
                 if (stopRequested.get() || runJob?.isCancelled == true) break
-                val result = runSingleTask(app, taskName, source, stopRequested, index + 1, queue.size, queue.drop(index + 1))
+                val result = runSingleTask(
+                    app, taskName, source, stopRequested, controller,
+                    index + 1, queue.size, queue.drop(index + 1)
+                )
                 executed = executed || result != TaskResult.SKIPPED
                 // 出错/被停止：中止队列，剩下的任务不再执行
                 if (result == TaskResult.FAILED || result == TaskResult.STOPPED) {
@@ -340,16 +369,17 @@ object ScriptRunner {
                     }
                     break
                 }
-                // 只在任务正常完成且还有下一项时等待；协程取消可立即打断间隔。
+                // 只在任务正常完成且还有下一项时等待；协程取消或暂停可立即打断/冻结间隔。
                 if (result == TaskResult.DONE && index < queue.lastIndex && queueIntervalSec > 0) {
                     addLog('I', "任务间隔：等待 $queueIntervalSec 秒后执行「${queue[index + 1]}」")
                     _state.value = _state.value.copy(waitingUntilElapsed = SystemClock.elapsedRealtime() + queueIntervalSec * 1000L,
                         waitingForTask = queue[index + 1], waitingForRound = false)
-                    delay(queueIntervalSec * 1000L)
+                    controller.delayActive(queueIntervalSec * 1000L)
                 }
             }
         } finally {
             // 先释放 CPU 锁并清除异常运行标记，再回到主线程收尾。
+            controller.stop()
             ScriptWakeLock.release()
             RunLog.endRun(app)
             // 停止会取消协程：清理与状态复位必须全部放在 NonCancellable 块内，
@@ -361,6 +391,8 @@ object ScriptRunner {
                 if (!_launcherEnabled.value) FloatyManager.hideLauncher()
                 _state.value = RunState(null, running = false)
                 runStopRequested = null
+                activePauseController = null
+                taskStartedLogicalMs = 0L
                 job = null
                 runStartedAt = 0L
                 // 以下清理同样必须在 NonCancellable 内：停止任务时协程已取消，
@@ -397,6 +429,7 @@ object ScriptRunner {
         taskName: String,
         source: String,
         stopRequested: AtomicBoolean,
+        controller: PauseController,
         queueIndex: Int,
         queueTotal: Int,
         remainingTasks: List<String>
@@ -411,15 +444,23 @@ object ScriptRunner {
         val config = TaskManager.readConfig(app, taskName)
 
         val startedAt = System.currentTimeMillis()
-        val startedElapsed = SystemClock.elapsedRealtime()
+        val startedLogical = controller.logicalNowMs()
+        taskStartedLogicalMs = startedLogical
         runStartedAt = startedAt                 // 悬浮窗/控制台据此显示运行计时
         var lastOutcome: ScriptEngine.RunOutcome? = null
         val runJob = coroutineContext[Job]       // 队列协程 Job（停止会取消它）
         val timedOut = AtomicBoolean(false)
         var timerJob: Job? = null
         val loop = config.loop
-        _state.value = RunState(taskName, running = true, queueIndex = queueIndex, queueTotal = queueTotal,
-            remainingTasks = remainingTasks, roundTotal = if (loop.mode == TaskLoop.Mode.COUNT) loop.count.toLong() else null)
+        _state.value = RunState(
+            taskName = taskName,
+            running = true,
+            queueIndex = queueIndex,
+            queueTotal = queueTotal,
+            remainingTasks = remainingTasks,
+            roundTotal = if (loop.mode == TaskLoop.Mode.COUNT) loop.count.toLong() else null,
+            paused = controller.isPaused()
+        )
         val sourceTag = if (source != "手动") "（$source）" else ""
         val isScheduled = source != "手动"
         // 队列模式给每条日志加序号前缀，便于看懂当前进度
@@ -433,9 +474,10 @@ object ScriptRunner {
         val heartbeatJob = CoroutineScope(coroutineContext + Dispatchers.Default).launch {
             while (true) {
                 delay(RUN_HEARTBEAT_MS)
+                if (controller.isPaused()) continue
                 RunLog.heartbeat(
                     taskName = taskName,
-                    elapsedMs = SystemClock.elapsedRealtime() - startedElapsed,
+                    elapsedMs = controller.activeElapsedMs(startedLogical),
                     imageCount = ImageApi.imageCount(),
                     imageBytes = ImageApi.imageBytes(),
                     foreground = ScriptForegroundService.running
@@ -444,12 +486,11 @@ object ScriptRunner {
         }
 
         try {
-            // 按时长运行使用独立计时协程，到点中断当前 JS；间隔只等待剩余时长。
+            // 按时长运行使用独立计时协程，暂停期间冻结剩余时长，到点中断当前 JS。
             if (loop.mode == TaskLoop.Mode.DURATION) {
                 timerJob = CoroutineScope(coroutineContext + Dispatchers.Default).launch {
-                    delay((loop.durationSec * 1000L -
-                        (SystemClock.elapsedRealtime() - startedElapsed)).coerceAtLeast(0L))
-                    if (!stopRequested.get()) {
+                    controller.delayActive(loop.durationSec * 1000L, waitOutTrailingPause = false)
+                    if (!stopRequested.get() && !controller.isStopped()) {
                         timedOut.set(true)
                         addLog('I', "已达到设定执行时间：${loop.durationSec} 秒")
                         ScriptEngine.cancel()
@@ -468,19 +509,22 @@ object ScriptRunner {
                     "已应用基准分辨率 ${config.designWidth}×${config.designHeight}（坐标按此编写，运行时自动换算）"
                 )
             }
-            // 运行期保活：常驻前台服务（低优先级通知 + 状态自检 + 通知栏停止）
-            ScriptForegroundService.start(app, taskName)
+            // 运行期保活：常驻前台服务（低优先级通知 + 状态自检 + 通知栏暂停/停止）
+            ScriptForegroundService.update(app, taskName, paused = controller.isPaused())
             withContext(Dispatchers.Main) {
-                // 悬浮控件进入运行态，在屏幕左下角显示任务名、队列进度与停止按钮。
+                // 悬浮控件进入运行态，在屏幕左下角显示任务名、队列进度、暂停与停止按钮。
                 FloatyManager.setRunning(
                     app,
                     taskName,
-                    if (queueTotal > 1) "$queueIndex/$queueTotal" else null
+                    if (queueTotal > 1) "$queueIndex/$queueTotal" else null,
+                    paused = controller.isPaused()
                 )
             }
 
             var iteration = 0L
-            while (loop.shouldStartNext(iteration, SystemClock.elapsedRealtime() - startedElapsed)) {
+            while (loop.shouldStartNext(iteration, controller.activeElapsedMs(startedLogical))) {
+                controller.awaitResumed()
+                if (stopRequested.get() || controller.isStopped() || runJob?.isCancelled == true) break
                 iteration++
                 _state.value = _state.value.copy(round = iteration, waitingUntilElapsed = 0, waitingForTask = null, waitingForRound = false)
                 val label = if (loop.mode == TaskLoop.Mode.COUNT) "$iteration/${loop.count}" else "$iteration"
@@ -490,7 +534,7 @@ object ScriptRunner {
                 // 目标应用：每次循环前确保其在前台（config.json 的 target）
                 config.target?.let { launchTarget(app, it) }
 
-                val outcome = ScriptEngine.execute(env(taskName, isScheduled), script) { timedOut.get() }
+                val outcome = ScriptEngine.execute(env(taskName, isScheduled), script, controller) { timedOut.get() }
                 lastOutcome = outcome
 
                 val summary = when (outcome.kind) {
@@ -511,23 +555,23 @@ object ScriptRunner {
                 // 出错/停止/已达次数或时长则结束循环
                 if (outcome.kind == ScriptEngine.OutcomeKind.ERROR ||
                     outcome.kind == ScriptEngine.OutcomeKind.STOPPED ||
-                    !loop.shouldStartNext(iteration, SystemClock.elapsedRealtime() - startedElapsed)
+                    !loop.shouldStartNext(iteration, controller.activeElapsedMs(startedLogical))
                 ) break
 
                 if (loop.intervalSec > 0) {
                     addLog('D', "等待 ${loop.intervalSec}s 后进入下一次循环")
-                    val waitMs = loop.nextDelayMs(SystemClock.elapsedRealtime() - startedElapsed)
+                    val waitMs = loop.nextDelayMs(controller.activeElapsedMs(startedLogical))
                     _state.value = _state.value.copy(waitingUntilElapsed = SystemClock.elapsedRealtime() + waitMs,
                         waitingForTask = taskName, waitingForRound = true)
-                    delay(waitMs)
+                    controller.delayActive(waitMs)
                 }
             }
         } finally {
             heartbeatJob.cancel()
             _flowNode.value = null
             timerJob?.cancel()
-            // 运行历史：耗时 / 退出原因 / 异常堆栈（文件 IO 非挂起，取消后仍会执行）
-            val durationMs = System.currentTimeMillis() - startedAt
+            // 运行历史：有效耗时 / 退出原因 / 异常堆栈（文件 IO 非挂起，取消后仍会执行）
+            val durationMs = controller.activeElapsedMs(startedLogical)
             val result = lastOutcome
             val reachedTimeLimit = timedOut.get() && !stopRequested.get()
             val historyOutcome = when {
@@ -630,6 +674,54 @@ object ScriptRunner {
         }
     }
 
+    /** 暂停当前运行任务：冻结逻辑时钟与检查点、释放 CPU 唤醒锁，并同步悬浮条/控制台/通知栏。 */
+    fun pause(reason: String = "", showToast: Boolean = false) {
+        val controller = activePauseController ?: return
+        val snapshot = _state.value
+        val name = snapshot.taskName ?: return
+        if (!snapshot.running || !controller.pause()) return
+        _state.update { if (it.running) it.copy(paused = true) else it }
+        ScriptWakeLock.release()
+        val message = reason.trim()
+        addLog('I', if (message.isNotEmpty()) "⏸ 任务已暂停: $name — $message" else "⏸ 任务已暂停: $name")
+        val progress = if (snapshot.queueTotal > 1) "${snapshot.queueIndex}/${snapshot.queueTotal}" else null
+        mainHandler.post {
+            restoreCaptureOverlaysNow()
+            appContext?.let { app ->
+                if (_state.value.running && _state.value.paused) {
+                    if (showToast) Toast.makeText(app, message.ifEmpty { "任务已暂停" }, Toast.LENGTH_SHORT).show()
+                    FloatyManager.setRunning(app, name, progress, paused = true)
+                    ScriptForegroundService.update(app, name, paused = true)
+                }
+            }
+        }
+    }
+
+    /** 继续当前已暂停的任务。 */
+    fun resume() {
+        val controller = activePauseController ?: return
+        val snapshot = _state.value
+        val name = snapshot.taskName ?: return
+        if (!snapshot.running || !controller.resume()) return
+        appContext?.let(ScriptWakeLock::acquire)
+        _state.update { if (it.running) it.copy(paused = false) else it }
+        addLog('I', "▶ 任务已继续: $name")
+        val progress = if (snapshot.queueTotal > 1) "${snapshot.queueIndex}/${snapshot.queueTotal}" else null
+        mainHandler.post {
+            appContext?.let { app ->
+                if (_state.value.running && !_state.value.paused) {
+                    FloatyManager.setRunning(app, name, progress, paused = false)
+                    ScriptForegroundService.update(app, name, paused = false)
+                }
+            }
+        }
+    }
+
+    /** 切换当前任务的暂停/继续状态。 */
+    fun togglePause() {
+        if (_state.value.paused) resume() else pause()
+    }
+
     /**
      * 停止当前任务（悬浮条停止按钮 / 悬浮球面板 / UI 停止按钮共用）。
      * 队列执行时与队列共享同一份停止标志与 Job，因此会中断当前任务并结束整个队列。
@@ -637,8 +729,9 @@ object ScriptRunner {
     fun stop() {
         val name = _state.value.taskName ?: return
         addLog('I', "停止任务: $name")
-        // 先置停止标志并中断 VM：纯 JS 忙循环立即结束，绑定函数内的阻塞循环随后退出
+        // 先置停止标志并唤醒暂停等待：暂停态也能立即退出
         runStopRequested?.set(true)
+        activePauseController?.stop()
         ScriptEngine.cancel()
         // 再取消引擎协程：打断 evaluate/await 等挂起点（quickjs-kt 也会据此中断求值）
         job?.cancel()
@@ -687,7 +780,8 @@ object ScriptRunner {
             screenCaptureReady = { app?.let(ScreenCapture::captureAvailable) ?: false },
             captureScreen = { captureScreenForScript(app) },
             captureScreenFresh = { captureScreenForScript(app, fresh = true) },
-            restrictImagePaths = app != null && TaskZip.marketSource(TaskManager.taskDir(app, taskName)) != null
+            restrictImagePaths = app != null && TaskZip.marketSource(TaskManager.taskDir(app, taskName)) != null,
+            onPauseRequested = { reason, showToast -> pause(reason, showToast) }
         )
     }
 

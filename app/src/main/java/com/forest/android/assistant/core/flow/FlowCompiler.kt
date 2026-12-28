@@ -124,14 +124,15 @@ object FlowCompiler {
         val recovery = StringBuilder()
         handler?.optJSONArray("children")?.let { emitList(it, recovery, 1, 0, ids, templates, anchors) }
         val handlerProps = handler?.let { compileProperties(it) }
-        val recoveryMode = if (handlerProps?.optString("mode", "stop") == "restart") "restart" else "stop"
+        val recoveryMode = handlerProps?.optString("mode", "stop") ?: "stop"
+        require(recoveryMode in setOf("stop", "restart", "pause")) { "异常兜底处理方式不合法：$recoveryMode" }
         val recoveryRetries = handlerProps?.optInt("retries", 1) ?: 0
         require(recoveryRetries in 0..5) { "异常兜底重跑次数需为 0～5" }
         val recoveryDelay = handlerProps?.optInt("delay", 1000) ?: 0
         require(recoveryDelay in 0..60000) { "异常兜底等待时间需为 0～60000 ms" }
         val recoveryLimit = when {
             handler == null -> 0
-            recoveryMode == "restart" -> recoveryRetries + 1
+            recoveryMode == "restart" || recoveryMode == "pause" -> recoveryRetries + 1
             else -> 1
         }
 
@@ -166,9 +167,15 @@ object FlowCompiler {
             if (__flowError && __flowError.__flowFatal) throw __flowError;
             if (__flowRecoveries < __flowRecoveryLimit) {
                 __flowRecoveries++;
-                log('流程异常：' + (__flowError && __flowError.message ? __flowError.message : __flowError));
+                var __flowErrorMsg = __flowError && __flowError.message ? __flowError.message : String(__flowError);
+                log('流程异常：' + __flowErrorMsg);
                 if (__flowRecoveryDelay > 0) sleep(__flowRecoveryDelay);
                 __flowRecover();
+                if (__flowRecoveryMode === 'pause') {
+                    __flowPause('流程异常已暂停：' + __flowErrorMsg, true);
+                    __flowResume = '__start__';
+                    continue;
+                }
                 if (__flowRecoveryMode === 'restart') {
                     __flowResume = '__start__';
                     continue;
@@ -385,6 +392,8 @@ function __flowWaitClick(path, timeoutMs, intervalMs, options) {
             }
             if (++retries > options.clickRetry) {
                 if (options.failure === 'skip') { console.warn('点击失败'); return null; }
+                if (options.failure === 'pause') { __flowPause('点击失败，已暂停', true); return point; }
+                if (options.failure === 'pause_retry') { __flowPause('点击失败，已暂停', true); retries = 0; continue; }
                 throw Error('点击失败');
             }
             if (options.retryGap > 0) sleep(options.retryGap);
@@ -418,6 +427,7 @@ function __flowSwitch(entries, timeoutMs, intervalMs) {
         if (index) {
             if (entries[index - 1].click && !click(point.x, point.y)) {
                 if (entries[index - 1].failure === 'skip') console.warn('点击失败');
+                else if (entries[index - 1].failure === 'pause') __flowPause('点击失败，已暂停', true);
                 else throw Error('点击失败');
             }
             return { index: index, x: point.x, y: point.y };
@@ -447,7 +457,10 @@ function __flowDialogClear(entries, pollMs, emptyRounds, maxMs, maxClicks, after
         } finally { images.release(shot); }
         if (hit) {
             clicks++;
-            if (!click(hit.x, hit.y) && clickFailure === 'stop') throw Error('点击失败');
+            if (!click(hit.x, hit.y)) {
+                if (clickFailure === 'stop') throw Error('点击失败');
+                if (clickFailure === 'pause') __flowPause('点击失败，已暂停', true);
+            }
             empty = 0;
             if (afterClick === 'stable') __flowWaitStable(null, 8, 0.02, 2, 3000, 200);
             else sleep(Math.max(afterWaitMs, 50));
@@ -604,15 +617,18 @@ function __flowMain() {
                     }
                     val plan = failurePlan(properties, "failure", "skip", anchors)
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
+                    val retryLabel = "${variable}_retry"
+                    emitWithPauseRetry(out, pad, retryLabel, plan.action == "pause_retry") { bodyPad ->
+                        if (retries > 0) {
+                            emitRetryLoop(out, bodyPad, variable, retries, retryGapOf(properties)) { innerPad ->
+                                out.append(innerPad).append("var $variable = $command;\n")
+                                out.append(innerPad).append("${variable}_ok = !!$variable;\n")
+                            }
+                            emitFailure(out, bodyPad, "${variable}_ok", plan, "操作失败", retryLabel)
+                        } else {
                             out.append(bodyPad).append("var $variable = $command;\n")
-                            out.append(bodyPad).append("${variable}_ok = !!$variable;\n")
+                            emitFailure(out, bodyPad, variable, plan, "操作失败", retryLabel)
                         }
-                        emitFailure(out, pad, "${variable}_ok", plan, "操作失败")
-                    } else {
-                        out.append(pad).append("var $variable = $command;\n")
-                        emitFailure(out, pad, variable, plan, "操作失败")
                     }
                 }
                 "wait" -> out.append(pad).append("sleep(${number(properties, "duration", 1000)});\n")
@@ -636,28 +652,32 @@ function __flowMain() {
                     val x = if (clickEnabled && offsetX != 0) "$baseX + ($offsetX)" else baseX
                     val y = if (clickEnabled && offsetY != 0) "$baseY + ($offsetY)" else baseY
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        if (clickEnabled) out.append(pad).append("var ${variable}_found = false;\n")
-                        emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
-                            out.append(bodyPad).append("var $variable = $expression;\n")
-                            out.append(bodyPad).append("${variable}_found = !!$variable;\n")
-                            out.append(bodyPad).append("${variable}_ok = ${variable}_found;\n")
-                            if (clickEnabled) {
-                                out.append(bodyPad)
-                                    .append("if (${variable}_ok && !click($x, $y)) ${variable}_ok = false;\n")
+                    val retryLabel = "${variable}_retry"
+                    val needsPauseRetry = missPlan.action == "pause_retry" || (clickEnabled && clickPlan.action == "pause_retry")
+                    emitWithPauseRetry(out, pad, retryLabel, needsPauseRetry) { bodyPad ->
+                        if (retries > 0) {
+                            if (clickEnabled) out.append(bodyPad).append("var ${variable}_found = false;\n")
+                            emitRetryLoop(out, bodyPad, variable, retries, retryGapOf(properties)) { innerPad ->
+                                out.append(innerPad).append("var $variable = $expression;\n")
+                                out.append(innerPad).append("${variable}_found = !!$variable;\n")
+                                out.append(innerPad).append("${variable}_ok = ${variable}_found;\n")
+                                if (clickEnabled) {
+                                    out.append(innerPad)
+                                        .append("if (${variable}_ok && !click($x, $y)) ${variable}_ok = false;\n")
+                                }
                             }
-                        }
-                        emitDualFailure(
-                            out, pad, "${variable}_ok", "${variable}_found",
-                            if (clickEnabled) clickPlan else missPlan, missPlan, "点击失败", "识别未命中"
-                        )
-                    } else {
-                        out.append(pad).append("var $variable = $expression;\n")
-                        emitFailure(out, pad, variable, missPlan, "识别未命中")
-                        if (clickEnabled) {
-                            out.append(pad).append("if ($variable && !click($x, $y)) {\n")
-                            emitPlanBody(out, pad + "    ", clickPlan, "点击失败")
-                            out.append(pad).append("}\n")
+                            emitDualFailure(
+                                out, bodyPad, "${variable}_ok", "${variable}_found",
+                                if (clickEnabled) clickPlan else missPlan, missPlan, "点击失败", "识别未命中", retryLabel
+                            )
+                        } else {
+                            out.append(bodyPad).append("var $variable = $expression;\n")
+                            emitFailure(out, bodyPad, variable, missPlan, "识别未命中", retryLabel)
+                            if (clickEnabled) {
+                                out.append(bodyPad).append("if ($variable && !click($x, $y)) {\n")
+                                emitPlanBody(out, bodyPad + "    ", clickPlan, "点击失败", retryLabel)
+                                out.append(bodyPad).append("}\n")
+                            }
                         }
                     }
                 }
@@ -668,15 +688,18 @@ function __flowMain() {
                         condition(properties, templates) + "; }, $timeout, $interval)"
                     val plan = failurePlan(properties, "onTimeout", "skip", anchors)
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
+                    val retryLabel = "${variable}_retry"
+                    emitWithPauseRetry(out, pad, retryLabel, plan.action == "pause_retry") { bodyPad ->
+                        if (retries > 0) {
+                            emitRetryLoop(out, bodyPad, variable, retries, retryGapOf(properties)) { innerPad ->
+                                out.append(innerPad).append("var $variable = $expression;\n")
+                                out.append(innerPad).append("${variable}_ok = !!$variable;\n")
+                            }
+                            emitFailure(out, bodyPad, "${variable}_ok", plan, "等待条件超时", retryLabel)
+                        } else {
                             out.append(bodyPad).append("var $variable = $expression;\n")
-                            out.append(bodyPad).append("${variable}_ok = !!$variable;\n")
+                            emitFailure(out, bodyPad, variable, plan, "等待条件超时", retryLabel)
                         }
-                        emitFailure(out, pad, "${variable}_ok", plan, "等待条件超时")
-                    } else {
-                        out.append(pad).append("var $variable = $expression;\n")
-                        emitFailure(out, pad, variable, plan, "等待条件超时")
                     }
                 }
                 "waitImageAppear", "waitImageGone" -> {
@@ -691,15 +714,18 @@ function __flowMain() {
                     val message = if (type == "waitImageAppear") "等待图片出现超时" else "等待图片消失超时"
                     val plan = failurePlan(properties, "onTimeout", "skip", anchors)
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
+                    val retryLabel = "${variable}_retry"
+                    emitWithPauseRetry(out, pad, retryLabel, plan.action == "pause_retry") { bodyPad ->
+                        if (retries > 0) {
+                            emitRetryLoop(out, bodyPad, variable, retries, retryGapOf(properties)) { innerPad ->
+                                out.append(innerPad).append("var $variable = $expression;\n")
+                                out.append(innerPad).append("${variable}_ok = !!$variable;\n")
+                            }
+                            emitFailure(out, bodyPad, "${variable}_ok", plan, message, retryLabel)
+                        } else {
                             out.append(bodyPad).append("var $variable = $expression;\n")
-                            out.append(bodyPad).append("${variable}_ok = !!$variable;\n")
+                            emitFailure(out, bodyPad, variable, plan, message, retryLabel)
                         }
-                        emitFailure(out, pad, "${variable}_ok", plan, message)
-                    } else {
-                        out.append(pad).append("var $variable = $expression;\n")
-                        emitFailure(out, pad, variable, plan, message)
                     }
                 }
                 "multiImage" -> {
@@ -719,29 +745,33 @@ function __flowMain() {
                     val clickX = if (clickEnabled && offsetX != 0) "$variable.x + ($offsetX)" else "$variable.x"
                     val clickY = if (clickEnabled && offsetY != 0) "$variable.y + ($offsetY)" else "$variable.y"
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        if (clickEnabled) out.append(pad).append("var ${variable}_found = false;\n")
-                        emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
-                            out.append(bodyPad).append("var $variable = $expression;\n")
-                            out.append(bodyPad).append("${variable}_found = !!$variable;\n")
-                            out.append(bodyPad).append("${variable}_ok = ${variable}_found;\n")
-                            if (clickEnabled) {
-                                out.append(bodyPad).append(
-                                    "if (${variable}_ok && !click($clickX, $clickY)) ${variable}_ok = false;\n"
-                                )
+                    val retryLabel = "${variable}_retry"
+                    val needsPauseRetry = missPlan.action == "pause_retry" || (clickEnabled && clickPlan.action == "pause_retry")
+                    emitWithPauseRetry(out, pad, retryLabel, needsPauseRetry) { bodyPad ->
+                        if (retries > 0) {
+                            if (clickEnabled) out.append(bodyPad).append("var ${variable}_found = false;\n")
+                            emitRetryLoop(out, bodyPad, variable, retries, retryGapOf(properties)) { innerPad ->
+                                out.append(innerPad).append("var $variable = $expression;\n")
+                                out.append(innerPad).append("${variable}_found = !!$variable;\n")
+                                out.append(innerPad).append("${variable}_ok = ${variable}_found;\n")
+                                if (clickEnabled) {
+                                    out.append(innerPad).append(
+                                        "if (${variable}_ok && !click($clickX, $clickY)) ${variable}_ok = false;\n"
+                                    )
+                                }
                             }
-                        }
-                        emitDualFailure(
-                            out, pad, "${variable}_ok", "${variable}_found",
-                            if (clickEnabled) clickPlan else missPlan, missPlan, "点击失败", "多图匹配未命中"
-                        )
-                    } else {
-                        out.append(pad).append("var $variable = $expression;\n")
-                        emitFailure(out, pad, variable, missPlan, "多图匹配未命中")
-                        if (clickEnabled) {
-                            out.append(pad).append("if ($variable && !click($clickX, $clickY)) {\n")
-                            emitPlanBody(out, pad + "    ", clickPlan, "点击失败")
-                            out.append(pad).append("}\n")
+                            emitDualFailure(
+                                out, bodyPad, "${variable}_ok", "${variable}_found",
+                                if (clickEnabled) clickPlan else missPlan, missPlan, "点击失败", "多图匹配未命中", retryLabel
+                            )
+                        } else {
+                            out.append(bodyPad).append("var $variable = $expression;\n")
+                            emitFailure(out, bodyPad, variable, missPlan, "多图匹配未命中", retryLabel)
+                            if (clickEnabled) {
+                                out.append(bodyPad).append("if ($variable && !click($clickX, $clickY)) {\n")
+                                emitPlanBody(out, bodyPad + "    ", clickPlan, "点击失败", retryLabel)
+                                out.append(bodyPad).append("}\n")
+                            }
                         }
                     }
                 }
@@ -758,7 +788,7 @@ function __flowMain() {
                     val missLimit = number(properties, "missLimit", 0)
                     val stable = properties.optBoolean("stable", false)
                     val failure = properties.optString("failure", "skip")
-                    require(failure == "stop" || failure == "skip") { "点击失败处理不合法" }
+                    require(failure in setOf("stop", "skip", "pause", "pause_retry")) { "点击失败处理不合法" }
                     // 只有显式配置按下时长时才写入 options，保持旧流程生成结果不变。
                     val duration = if (properties.has("duration")) {
                         val value = properties.optInt("duration", 50)
@@ -772,15 +802,18 @@ function __flowMain() {
                     val expression = "__flowWaitClick(${quoted(path)}, $timeout, $interval, $options)"
                     val plan = failurePlan(properties, "onMiss", "skip", anchors)
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
+                    val retryLabel = "${variable}_retry"
+                    emitWithPauseRetry(out, pad, retryLabel, plan.action == "pause_retry") { bodyPad ->
+                        if (retries > 0) {
+                            emitRetryLoop(out, bodyPad, variable, retries, retryGapOf(properties)) { innerPad ->
+                                out.append(innerPad).append("var $variable = $expression;\n")
+                                out.append(innerPad).append("${variable}_ok = !!$variable;\n")
+                            }
+                            emitFailure(out, bodyPad, "${variable}_ok", plan, "等待图片超时", retryLabel)
+                        } else {
                             out.append(bodyPad).append("var $variable = $expression;\n")
-                            out.append(bodyPad).append("${variable}_ok = !!$variable;\n")
+                            emitFailure(out, bodyPad, variable, plan, "等待图片超时", retryLabel)
                         }
-                        emitFailure(out, pad, "${variable}_ok", plan, "等待图片超时")
-                    } else {
-                        out.append(pad).append("var $variable = $expression;\n")
-                        emitFailure(out, pad, variable, plan, "等待图片超时")
                     }
                 }
                 "waitStable" -> {
@@ -801,15 +834,18 @@ function __flowMain() {
                         "__flowWaitStable($regionValue, $step, $ratio, $frames, $timeout, $interval)"
                     val plan = failurePlan(properties, "onTimeout", "continue", anchors)
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
+                    val retryLabel = "${variable}_retry"
+                    emitWithPauseRetry(out, pad, retryLabel, plan.action == "pause_retry") { bodyPad ->
+                        if (retries > 0) {
+                            emitRetryLoop(out, bodyPad, variable, retries, retryGapOf(properties)) { innerPad ->
+                                out.append(innerPad).append("var $variable = $expression;\n")
+                                out.append(innerPad).append("${variable}_ok = !!$variable;\n")
+                            }
+                            emitFailure(out, bodyPad, "${variable}_ok", plan, "等待界面稳定超时", retryLabel)
+                        } else {
                             out.append(bodyPad).append("var $variable = $expression;\n")
-                            out.append(bodyPad).append("${variable}_ok = !!$variable;\n")
+                            emitFailure(out, bodyPad, variable, plan, "等待界面稳定超时", retryLabel)
                         }
-                        emitFailure(out, pad, "${variable}_ok", plan, "等待界面稳定超时")
-                    } else {
-                        out.append(pad).append("var $variable = $expression;\n")
-                        emitFailure(out, pad, variable, plan, "等待界面稳定超时")
                     }
                 }
                 "imageSwitch" -> {
@@ -829,7 +865,7 @@ function __flowMain() {
                         val casePath = imagePath(asset).also { templates.add(it) }
                         val click = caseProps.optBoolean("click", false)
                         val failure = caseProps.optString("failure", "skip")
-                        require(failure == "stop" || failure == "skip") { "点击失败处理不合法" }
+                        require(failure in setOf("stop", "skip", "pause")) { "点击失败处理不合法" }
                         val regionValue = regionValues(caseProps)
                         "{ path: ${quoted(casePath)}, threshold: ${threshold(caseProps)}" +
                             (if (regionValue != null) ", region: $regionValue" else "") +
@@ -837,29 +873,36 @@ function __flowMain() {
                     }
                     val entriesText = entries.joinToString(", ")
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        out.append(pad).append("var $variable = null;\n")
-                        out.append(pad).append("for (var ${variable}_try = 0; ${variable}_try <= $retries; ${variable}_try++) {\n")
-                        out.append(pad).append("    if (${variable}_try > 0) sleep(${retryGapOf(properties)});\n")
-                        out.append(pad).append("    $variable = __flowSwitch([$entriesText], $timeout, $interval);\n")
-                        out.append(pad).append("    if ($variable) break;\n")
-                        out.append(pad).append("}\n")
-                    } else {
-                        out.append(pad).append("var $variable = __flowSwitch([$entriesText], $timeout, $interval);\n")
-                    }
-                    branches.forEachIndexed { index, caseNode ->
-                        out.append(pad).append(if (index == 0) "if (" else "else if (")
-                            .append("$variable && $variable.index === ${index + 1}) {\n")
+                    val missPlan = failurePlan(properties, "onMiss", "continue", anchors)
+                    val retryLabel = "${variable}_retry"
+                    emitWithPauseRetry(out, pad, retryLabel, missPlan.action == "pause_retry") { bodyPad ->
+                        if (retries > 0) {
+                            out.append(bodyPad).append("var $variable = null;\n")
+                            out.append(bodyPad).append("for (var ${variable}_try = 0; ${variable}_try <= $retries; ${variable}_try++) {\n")
+                            out.append(bodyPad).append("    if (${variable}_try > 0) sleep(${retryGapOf(properties)});\n")
+                            out.append(bodyPad).append("    $variable = __flowSwitch([$entriesText], $timeout, $interval);\n")
+                            out.append(bodyPad).append("    if ($variable) break;\n")
+                            out.append(bodyPad).append("}\n")
+                        } else {
+                            out.append(bodyPad).append("var $variable = __flowSwitch([$entriesText], $timeout, $interval);\n")
+                        }
+                        branches.forEachIndexed { index, caseNode ->
+                            out.append(bodyPad).append(if (index == 0) "if (" else "else if (")
+                                .append("$variable && $variable.index === ${index + 1}) {\n")
+                            emitList(
+                                caseNode.optJSONArray("children") ?: JSONArray(),
+                                out, childDepth + (if (missPlan.action == "pause_retry") 2 else 1), loops, ids, templates, anchors
+                            )
+                            out.append(bodyPad).append("}\n")
+                        }
+                        out.append(bodyPad).append("else {\n")
                         emitList(
-                            caseNode.optJSONArray("children") ?: JSONArray(),
-                            out, childDepth + 1, loops, ids, templates, anchors
+                            elseNodes ?: JSONArray(), out,
+                            childDepth + (if (missPlan.action == "pause_retry") 2 else 1), loops, ids, templates, anchors
                         )
-                        out.append(pad).append("}\n")
+                        emitPlanBody(out, bodyPad + "    ", missPlan, "图片分支未命中", retryLabel)
+                        out.append(bodyPad).append("}\n")
                     }
-                    out.append(pad).append("else {\n")
-                    emitList(elseNodes ?: JSONArray(), out, childDepth + 1, loops, ids, templates, anchors)
-                    emitPlanBody(out, pad + "    ", failurePlan(properties, "onMiss", "continue", anchors), "图片分支未命中")
-                    out.append(pad).append("}\n")
                 }
                 "dialogClear" -> {
                     val entries = multiImageEntries(properties, templates)
@@ -872,7 +915,7 @@ function __flowMain() {
                     require(afterClick == "wait" || afterClick == "stable") { "点击后等待方式不合法" }
                     val afterWait = number(properties, "afterWait", 300)
                     val clickFailure = properties.optString("clickFailure", "skip")
-                    require(clickFailure == "stop" || clickFailure == "skip") { "点击失败处理不合法" }
+                    require(clickFailure in setOf("stop", "skip", "pause")) { "点击失败处理不合法" }
                     out.append(pad).append(
                         "var $variable = __flowDialogClear($entries, $poll, $emptyRounds, $maxDuration, " +
                             "$maxClicks, ${quoted(afterClick)}, $afterWait, ${quoted(clickFailure)});\n"
@@ -890,11 +933,31 @@ function __flowMain() {
                     val x = number(properties, "x", 0)
                     val y = number(properties, "y", 0)
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
-                            out.append(bodyPad).append("${variable}_ok = true;\n")
-                            out.append(bodyPad).append("for (var ${variable}_i = 0; ${variable}_i < $count; ${variable}_i++) {\n")
-                            out.append(bodyPad).append("    if (${variable}_i > 0) sleep($interval);\n")
+                    val retryLabel = "${variable}_retry"
+                    emitWithPauseRetry(out, pad, retryLabel, plan.action == "pause_retry") { bodyPad ->
+                        if (retries > 0) {
+                            emitRetryLoop(out, bodyPad, variable, retries, retryGapOf(properties)) { innerPad ->
+                                out.append(innerPad).append("${variable}_ok = true;\n")
+                                out.append(innerPad).append("for (var ${variable}_i = 0; ${variable}_i < $count; ${variable}_i++) {\n")
+                                out.append(innerPad).append("    if (${variable}_i > 0) sleep($interval);\n")
+                                val xExpr: String
+                                val yExpr: String
+                                if (jitter > 0) {
+                                    out.append(innerPad).append("    var ${variable}_jx = Math.round((Math.random() * 2 - 1) * $jitter);\n")
+                                    out.append(innerPad).append("    var ${variable}_jy = Math.round((Math.random() * 2 - 1) * $jitter);\n")
+                                    xExpr = "($x + ${variable}_jx)"
+                                    yExpr = "($y + ${variable}_jy)"
+                                } else {
+                                    xExpr = "$x"
+                                    yExpr = "$y"
+                                }
+                                out.append(innerPad).append("    if (!click($xExpr, $yExpr, $duration)) ${variable}_ok = false;\n")
+                                out.append(innerPad).append("}\n")
+                            }
+                            emitFailure(out, bodyPad, "${variable}_ok", plan, "操作失败", retryLabel)
+                        } else {
+                            out.append(bodyPad).append("for (var $variable = 0; $variable < $count; $variable++) {\n")
+                            out.append(bodyPad).append("    if ($variable > 0) sleep($interval);\n")
                             val xExpr: String
                             val yExpr: String
                             if (jitter > 0) {
@@ -906,28 +969,11 @@ function __flowMain() {
                                 xExpr = "$x"
                                 yExpr = "$y"
                             }
-                            out.append(bodyPad).append("    if (!click($xExpr, $yExpr, $duration)) ${variable}_ok = false;\n")
+                            out.append(bodyPad).append("    if (!click($xExpr, $yExpr, $duration)) {\n")
+                            emitPlanBody(out, bodyPad + "        ", plan, "操作失败", retryLabel)
+                            out.append(bodyPad).append("    }\n")
                             out.append(bodyPad).append("}\n")
                         }
-                        emitFailure(out, pad, "${variable}_ok", plan, "操作失败")
-                    } else {
-                        out.append(pad).append("for (var $variable = 0; $variable < $count; $variable++) {\n")
-                        out.append(pad).append("    if ($variable > 0) sleep($interval);\n")
-                        val xExpr: String
-                        val yExpr: String
-                        if (jitter > 0) {
-                            out.append(pad).append("    var ${variable}_jx = Math.round((Math.random() * 2 - 1) * $jitter);\n")
-                            out.append(pad).append("    var ${variable}_jy = Math.round((Math.random() * 2 - 1) * $jitter);\n")
-                            xExpr = "($x + ${variable}_jx)"
-                            yExpr = "($y + ${variable}_jy)"
-                        } else {
-                            xExpr = "$x"
-                            yExpr = "$y"
-                        }
-                        out.append(pad).append("    if (!click($xExpr, $yExpr, $duration)) {\n")
-                        emitPlanBody(out, pad + "        ", plan, "操作失败")
-                        out.append(pad).append("    }\n")
-                        out.append(pad).append("}\n")
                     }
                 }
                 "waitEvent" -> {
@@ -950,15 +996,18 @@ function __flowMain() {
                         "$duration, $poll, $heartbeat, $options)"
                     val plan = failurePlan(properties, "onTimeout", "continue", anchors)
                     val retries = retriesOf(properties)
-                    if (retries > 0) {
-                        emitRetryLoop(out, pad, variable, retries, retryGapOf(properties)) { bodyPad ->
+                    val retryLabel = "${variable}_retry"
+                    emitWithPauseRetry(out, pad, retryLabel, plan.action == "pause_retry") { bodyPad ->
+                        if (retries > 0) {
+                            emitRetryLoop(out, bodyPad, variable, retries, retryGapOf(properties)) { innerPad ->
+                                out.append(innerPad).append("var $variable = $expression;\n")
+                                out.append(innerPad).append("${variable}_ok = !!$variable;\n")
+                            }
+                            emitFailure(out, bodyPad, "${variable}_ok", plan, "等待超时", retryLabel)
+                        } else {
                             out.append(bodyPad).append("var $variable = $expression;\n")
-                            out.append(bodyPad).append("${variable}_ok = !!$variable;\n")
+                            emitFailure(out, bodyPad, variable, plan, "等待超时", retryLabel)
                         }
-                        emitFailure(out, pad, "${variable}_ok", plan, "等待超时")
-                    } else {
-                        out.append(pad).append("var $variable = $expression;\n")
-                        emitFailure(out, pad, variable, plan, "等待超时")
                     }
                 }
                 "break", "continue" -> {
@@ -966,6 +1015,11 @@ function __flowMain() {
                     out.append(pad).append(type).append(";\n")
                 }
                 "endRound" -> out.append(pad).append("return;\n")
+                "pause" -> {
+                    val text = properties.optString("text")
+                    val toast = properties.optBoolean("toast", true)
+                    out.append(pad).append("__flowPause(${quoted(text)}, $toast);\n")
+                }
                 "stop" -> out.append(pad).append("__flowStop();\n")
                 else -> error("未知模块：$type")
             }
@@ -975,7 +1029,7 @@ function __flowMain() {
 
     private data class FailurePlan(val action: String, val silent: Boolean)
 
-    /** 失败后的最终动作：沿用旧字段（failure/onMiss/onTimeout），额外支持回到开头和跳到锚点。 */
+    /** 失败后的最终动作：沿用旧字段（failure/onMiss/onTimeout），额外支持暂停、回到开头和跳到锚点。 */
     private fun failurePlan(
         properties: JSONObject, legacyKey: String, legacyDefault: String, anchors: Set<String>
     ): FailurePlan {
@@ -984,6 +1038,8 @@ function __flowMain() {
             value == "continue" -> FailurePlan("skip", silent = true)
             value == "skip" -> FailurePlan("skip", silent = false)
             value == "stop" -> FailurePlan("stop", silent = false)
+            value == "pause" -> FailurePlan("pause", silent = false)
+            value == "pause_retry" -> FailurePlan("pause_retry", silent = false)
             value == "start" -> FailurePlan("start", silent = false)
             value.startsWith("goto:") -> {
                 val name = value.removePrefix("goto:")
@@ -992,6 +1048,24 @@ function __flowMain() {
             }
             else -> error("失败处理不合法：$value")
         }
+    }
+
+    /** 仅在步骤启用 pause_retry 时包裹带唯一标签的 while (true) 循环，保证不影响原有编译输出。 */
+    private fun emitWithPauseRetry(
+        out: StringBuilder,
+        pad: String,
+        loopLabel: String,
+        enabled: Boolean,
+        body: (String) -> Unit
+    ) {
+        if (!enabled) {
+            body(pad)
+            return
+        }
+        out.append(pad).append("$loopLabel: while (true) {\n")
+        body(pad + "    ")
+        out.append(pad).append("    break;\n")
+        out.append(pad).append("}\n")
     }
 
     private fun retriesOf(properties: JSONObject): Int {
@@ -1016,38 +1090,48 @@ function __flowMain() {
     }
 
     private fun emitFailure(
-        out: StringBuilder, pad: String, failVar: String, plan: FailurePlan, message: String
+        out: StringBuilder, pad: String, failVar: String, plan: FailurePlan, message: String,
+        retryLabel: String? = null
     ) {
         if (plan.silent && plan.action == "skip") return
-        out.append(pad).append("if (!$failVar) ").append(planStatement(plan, message)).append('\n')
+        out.append(pad).append("if (!$failVar) ").append(planStatement(plan, message, retryLabel)).append('\n')
     }
 
-    private fun emitPlanBody(out: StringBuilder, pad: String, plan: FailurePlan, message: String) {
+    private fun emitPlanBody(
+        out: StringBuilder, pad: String, plan: FailurePlan, message: String,
+        retryLabel: String? = null
+    ) {
         if (plan.silent && plan.action == "skip") return
-        out.append(pad).append(planStatement(plan, message)).append('\n')
+        out.append(pad).append(planStatement(plan, message, retryLabel)).append('\n')
     }
 
     /** 找图失败和点击失败可以配置不同去向时，按"命中但点击失败 / 完全没命中"分开处理。 */
     private fun emitDualFailure(
         out: StringBuilder, pad: String, okVar: String, foundVar: String,
         foundPlan: FailurePlan, missPlan: FailurePlan,
-        foundMessage: String, missMessage: String
+        foundMessage: String, missMessage: String,
+        retryLabel: String? = null
     ) {
         if (foundPlan == missPlan) {
-            emitFailure(out, pad, okVar, missPlan, missMessage)
+            emitFailure(out, pad, okVar, missPlan, missMessage, retryLabel)
             return
         }
         out.append(pad).append("if (!$okVar) {\n")
         out.append(pad).append("    if ($foundVar) {\n")
-        emitPlanBody(out, pad + "        ", foundPlan, foundMessage)
+        emitPlanBody(out, pad + "        ", foundPlan, foundMessage, retryLabel)
         out.append(pad).append("    } else {\n")
-        emitPlanBody(out, pad + "        ", missPlan, missMessage)
+        emitPlanBody(out, pad + "        ", missPlan, missMessage, retryLabel)
         out.append(pad).append("    }\n")
         out.append(pad).append("}\n")
     }
 
-    private fun planStatement(plan: FailurePlan, message: String): String = when {
+    private fun planStatement(plan: FailurePlan, message: String, retryLabel: String? = null): String = when {
         plan.action == "skip" -> "console.warn('$message，继续执行');"
+        plan.action == "pause" -> "__flowPause(${quoted("$message，已暂停")}, true);"
+        plan.action == "pause_retry" -> {
+            val label = retryLabel ?: error("不支持暂停重试")
+            "{ __flowPause(${quoted("$message，已暂停")}, true); continue $label; }"
+        }
         plan.action == "start" -> "__flowGoto(\"__start__\");"
         plan.action.startsWith("goto:") -> "__flowGoto(${quoted(plan.action.removePrefix("goto:"))});"
         else -> "throw Error('$message');"

@@ -57,13 +57,29 @@ object ConsoleOverlay {
     @Volatile
     var onClear: (() -> Unit)? = null
 
+    /** 运行态结构体（含有效运行时长与暂停状态）。 */
+    data class RunningStatus(
+        val taskName: String,
+        val elapsedMs: Long,
+        val paused: Boolean,
+        val progress: String? = null
+    )
+
     /** 停止当前任务（宿主注入）；返回是否处于运行态用于决定是否显示底部停止条 */
     @Volatile
     var onStop: (() -> Unit)? = null
 
-    /** 运行态信息（任务名 + 已运行毫秒），null = 空闲 */
+    /** 暂停/继续当前任务（宿主注入） */
+    @Volatile
+    var onTogglePause: (() -> Unit)? = null
+
+    /** 运行态信息（任务名 + 开始时间戳），null = 空闲 */
     @Volatile
     var runningInfo: (() -> Pair<String, Long>?)? = null
+
+    /** 运行态详细信息（优先使用，支持有效计时与暂停状态） */
+    @Volatile
+    var runningStatus: (() -> RunningStatus?)? = null
 
     /** 队列进度（如「2/3」），null = 单任务运行 */
     @Volatile
@@ -79,6 +95,7 @@ object ConsoleOverlay {
     private var titleView: TextView? = null
     private var footerRow: LinearLayout? = null
     private var footerText: TextView? = null
+    private var footerPauseButton: TextView? = null
     private var filterRow: LinearLayout? = null
     private data class ScreenshotVisibility(val view: View, val visibility: Int, val flags: Int)
     private var screenshotVisibility: ScreenshotVisibility? = null
@@ -203,7 +220,7 @@ object ConsoleOverlay {
             leftMargin = (14*d).toInt(); rightMargin = (14*d).toInt(); topMargin = (10*d).toInt(); bottomMargin = (12*d).toInt()
         })
 
-        // —— 底部运行态停止条（空闲时隐藏） ——
+        // —— 底部运行态控制条（空闲时隐藏） ——
         val footer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -216,6 +233,25 @@ object ConsoleOverlay {
             typeface = Typeface.MONOSPACE
         }
         footer.addView(footerText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val pauseButton = TextView(context).apply {
+            text = "⏸ 暂停"
+            setTextColor(AppPalette.ON_PRIMARY_CONTAINER)
+            textSize = 12f
+            background = rounded(AppPalette.PRIMARY_CONTAINER, 10 * d, 0f, 0)
+            setPadding((12 * d).toInt(), (7 * d).toInt(), (12 * d).toInt(), (7 * d).toInt())
+            isClickable = true
+            setOnClickListener {
+                Log.i(TAG, "控制台底部暂停/继续按钮点击")
+                onTogglePause?.invoke()
+            }
+        }
+        footerPauseButton = pauseButton
+        footer.addView(
+            pauseButton,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = (6 * d).toInt()
+            }
+        )
         footer.addView(
             TextView(context).apply {
                 text = "■ 停止"
@@ -454,11 +490,33 @@ object ConsoleOverlay {
         scrollView?.post { scrollView?.fullScroll(View.FOCUS_DOWN) }
     }
 
-    /** 底部运行态条：任务名 + 计时（空闲时隐藏） */
+    /** 底部运行态条：任务名 + 有效计时 + 暂停/继续/停止（空闲时隐藏） */
     @SuppressLint("SetTextI18n")
     private fun refreshFooter() {
         val footer = footerRow ?: return
         val text = footerText ?: return
+        val status = runningStatus?.invoke()
+        val pauseButton = footerPauseButton
+        if (status != null) {
+            val s = (status.elapsedMs / 1000).coerceAtLeast(0)
+            val label = if (status.progress != null) "[${status.progress}] ${status.taskName}" else status.taskName
+            text.text = if (status.paused) {
+                "⏸ $label（已暂停） · %02d:%02d".format(s / 60, s % 60)
+            } else {
+                "▶ $label · %02d:%02d".format(s / 60, s % 60)
+            }
+            pauseButton?.let { button ->
+                val d = footer.resources.displayMetrics.density
+                button.text = if (status.paused) "▶ 继续" else "⏸ 暂停"
+                button.setTextColor(if (status.paused) AppPalette.ON_PRIMARY else AppPalette.ON_PRIMARY_CONTAINER)
+                button.background = rounded(
+                    if (status.paused) AppPalette.PRIMARY else AppPalette.PRIMARY_CONTAINER,
+                    10 * d, 0f, 0
+                )
+            }
+            footer.visibility = View.VISIBLE
+            return
+        }
         val info = runningInfo?.invoke()
         if (info == null) {
             footer.visibility = View.GONE

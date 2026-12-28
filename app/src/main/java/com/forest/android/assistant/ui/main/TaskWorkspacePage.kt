@@ -286,8 +286,9 @@ private fun MainActivity.TaskRow(task: TaskManager.TaskInfo, runState: ScriptRun
             Text(subtitle, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
         }
-        if (runState.running && runState.taskName == task.name) StatusBadge("运行中")
-        else if (schedule != null) StatusBadge(schedule.describe())
+        if (runState.running && runState.taskName == task.name) {
+            StatusBadge(if (runState.paused) "已暂停" else "运行中", warning = runState.paused)
+        } else if (schedule != null) StatusBadge(schedule.describe())
         else AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(15.dp))
     }
 }
