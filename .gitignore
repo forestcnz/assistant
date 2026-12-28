@@ -11,7 +11,7 @@ captures/
 
 # 本机环境
 local.properties
-AGENTS.md
+
 
 # 系统文件
 .DS_Store
