@@ -44,6 +44,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -1286,11 +1287,18 @@ class FlowEditorActivity : ComponentActivity() {
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
                     )
                 }
-                TextButton(
-                    onClick = onDelete,
-                    contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp),
-                    modifier = Modifier.heightIn(min = 28.dp)
-                ) { Text("删除", fontSize = 8.sp, color = Color(AppPalette.ERROR)) }
+                // 右上角小删除图标，避免文字按钮抢占卡片内容宽度。
+                Box(
+                    modifier = Modifier.size(22.dp).clip(CircleShape).clickable(onClick = onDelete),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_temp_trash),
+                        contentDescription = "删除代码片段",
+                        tint = Color(AppPalette.ERROR),
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
             }
         }
     }
