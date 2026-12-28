@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.style.TextAlign
@@ -410,7 +411,9 @@ fun DesignField(
     keyboardType: KeyboardType = KeyboardType.Text,
     modifier: Modifier = Modifier,
     error: String? = null,
-    compact: Boolean = false
+    compact: Boolean = false,
+    // 密码类字段可传入视觉变换进行遮罩，普通字段保持默认明文显示。
+    visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
     Column(modifier.fillMaxWidth().padding(vertical = if (compact) 0.dp else 4.dp)) {
         Text(label, fontSize = 12.sp, lineHeight = if (compact) 16.sp else 21.sp, fontWeight = FontWeight.SemiBold)
@@ -425,6 +428,7 @@ fun DesignField(
                 onValueChange = onValueChange,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                visualTransformation = visualTransformation,
                 textStyle = TextStyle(fontSize = 12.sp, lineHeight = if (compact) 16.sp else TextUnit.Unspecified,
                     color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(Color(AppPalette.PRIMARY)),

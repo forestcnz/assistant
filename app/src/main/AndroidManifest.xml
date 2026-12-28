@@ -16,8 +16,10 @@
     <!-- 脚本运行期保活前台服务（specialUse） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
+    <!-- 允许 http:// 的 WebDAV 地址（如局域网 NAS）；HTTPS 同样支持 -->
     <application
         android:name=".App"
+        android:usesCleartextTraffic="true"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"

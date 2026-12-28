@@ -28,6 +28,7 @@ import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerSha
 import com.forest.android.assistant.MainActivity
 import com.forest.android.assistant.openCaptureDialog
 import com.forest.android.assistant.openFloatingTasks
+import com.forest.android.assistant.reloadAfterWebDavSync
 import com.forest.android.assistant.R
 import com.forest.android.assistant.ui.*
 import android.content.ClipData
@@ -51,6 +52,7 @@ import com.forest.android.assistant.ui.AppToast as Toast
 internal fun MainActivity.SettingsTab(launcherEnabled: Boolean, update: AppUpdateState) {
     val webState by LanWebServer.state.collectAsState()
     var showWebEditor by remember { mutableStateOf(false) }
+    var showWebDavSync by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         PageHeading("应用设置", "按你习惯的方式工作", compact = true)
         // 设置页收紧分区和列表间距，减少标题下方及卡片之间的空白。
@@ -82,6 +84,15 @@ internal fun MainActivity.SettingsTab(launcherEnabled: Boolean, update: AppUpdat
             SectionLabel("数据源", compact = true)
             WorkCard(Modifier.fillMaxWidth()) {
                 DataSourceRow()
+            }
+            SectionLabel("数据同步", compact = true)
+            WorkCard(Modifier.fillMaxWidth()) {
+                DesignRow(
+                    "WebDAV 数据同步",
+                    "手动触发 · 按修改时间比对任务、素材与配置",
+                    R.drawable.ic_export,
+                    compact = true
+                ) { showWebDavSync = true }
             }
             SectionLabel("快捷入口", compact = true)
             WorkCard(Modifier.fillMaxWidth()) {
@@ -117,6 +128,12 @@ internal fun MainActivity.SettingsTab(launcherEnabled: Boolean, update: AppUpdat
                 Toast.makeText(this@SettingsTab, "地址已复制", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showWebEditor = false }
+        )
+    }
+    if (showWebDavSync) {
+        WebDavSyncPage(
+            onBack = { showWebDavSync = false },
+            onSynced = { reloadAfterWebDavSync() }
         )
     }
 }

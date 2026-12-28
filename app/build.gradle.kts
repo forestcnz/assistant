@@ -18,7 +18,7 @@ android {
         targetSdk = 37
         testInstrumentationRunner = "com.forest.android.assistant.core.image.ImageApiInstrumentation"
         versionCode = providers.gradleProperty("appVersionCode").orElse("1").get().toInt()
-        versionName = providers.gradleProperty("appVersionName").orElse("0.2.17").get()
+        versionName = providers.gradleProperty("appVersionName").orElse("0.2.18").get()
         val releaseCertificate = providers.gradleProperty("appReleaseCertificateSha256").get()
         buildConfigField("String", "RELEASE_CERTIFICATE_SHA256", "\"$releaseCertificate\"")
     }
@@ -98,6 +98,9 @@ dependencies {
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
+
+    // WebDAV 数据同步：OkHttp 支持 PROPFIND / MKCOL / MOVE 等自定义 WebDAV 方法
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // 局域网浏览器编辑器：轻量嵌入式 HTTP 服务
     implementation("org.nanohttpd:nanohttpd:2.3.1")

@@ -328,6 +328,24 @@ internal fun MainActivity.applyCaptureMode(mode: ScreenCapture.Mode) {
     }
 }
 
+/** WebDAV 同步完成后刷新任务列表、定时与顺序版本，避免界面继续使用旧数据。 */
+internal fun MainActivity.reloadAfterWebDavSync() {
+    lifecycleScope.launch {
+        val snapshot = withContext(Dispatchers.IO) {
+            Triple(
+                TaskManager.listTasks(this@reloadAfterWebDavSync),
+                ScheduleManager.load(this@reloadAfterWebDavSync).filter { it.enabled }.associateBy { it.taskName },
+                TaskOrder.read(this@reloadAfterWebDavSync).revision
+            )
+        }
+        tasks = snapshot.first
+        schedules = snapshot.second
+        taskOrderRevision = snapshot.third
+        taskMetadataVersion++
+        ScriptRunner.appendLog("WebDAV 同步已更新本机数据")
+    }
+}
+
 internal fun MainActivity.performTaskChange(operation: () -> Result<*>, successMessage: String, onSuccess: () -> Unit) {
     if (taskMutationBusy) return
     taskMutationBusy = true

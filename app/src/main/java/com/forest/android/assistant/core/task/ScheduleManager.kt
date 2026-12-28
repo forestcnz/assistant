@@ -117,6 +117,19 @@ object ScheduleManager {
         return true
     }
 
+    /** 同步 schedules.json 后按文件内容重新注册或取消 WorkManager 定时。 */
+    @Synchronized
+    fun reconcile(context: Context) {
+        val schedules = load(context)
+        val enabled = schedules.filter { it.enabled }.associateBy { it.taskName }
+        val names = (TaskManager.listTasks(context).map { it.name } + schedules.map { it.taskName })
+            .filter { it.isNotBlank() }.distinct()
+        names.forEach { name ->
+            val schedule = enabled[name]
+            if (schedule == null) cancelWork(context, name) else enqueue(context, schedule)
+        }
+    }
+
     /** 一次性任务执行完后标记为已完成（保留记录，不再排程） */
     fun markDone(context: Context, taskName: String) {
         val list = load(context).map {
