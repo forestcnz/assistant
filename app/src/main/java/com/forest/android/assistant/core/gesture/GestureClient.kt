@@ -7,6 +7,34 @@ import android.util.Log
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+/** 单点点击微位移像素数：避开零长度 Path 在部分定制 ROM/鸿蒙无障碍桥接层中的采样失效，且远小于 touchSlop。 */
+internal const val TAP_MICRO_OFFSET_PX = 1f
+
+private fun clampGestureCoord(value: Float): Float =
+    if (value.isFinite()) value.coerceAtLeast(0f) else 0f
+
+/** 生成单点点击的起止坐标（1px 水平微位移，避免负坐标与零长度路径）。 */
+internal fun tapStrokePoints(x: Float, y: Float): Pair<Pair<Float, Float>, Pair<Float, Float>> {
+    val sx = clampGestureCoord(x)
+    val sy = clampGestureCoord(y)
+    val ex = if (sx >= TAP_MICRO_OFFSET_PX) sx - TAP_MICRO_OFFSET_PX else sx + TAP_MICRO_OFFSET_PX
+    return (sx to sy) to (ex to sy)
+}
+
+/** 归一化轨迹点：钳位非负坐标，并将单点或完全重合的点序列展开为 1px 微位移线段。 */
+internal fun normalizeStrokePoints(points: List<Pair<Float, Float>>): List<Pair<Float, Float>> {
+    if (points.isEmpty()) return emptyList()
+    val clamped = points.map { (px, py) -> clampGestureCoord(px) to clampGestureCoord(py) }
+    val first = clamped.first()
+    val allSame = clamped.all { it.first == first.first && it.second == first.second }
+    return if (allSame) {
+        val (start, end) = tapStrokePoints(first.first, first.second)
+        listOf(start, end)
+    } else {
+        clamped
+    }
+}
+
 /**
  * 手势派发客户端：把脚本层的坐标操作（click/swipe 等）转为无障碍手势。
  * 所有方法阻塞直到手势完成，与脚本顺序执行的心智模型一致。
@@ -24,13 +52,15 @@ object GestureClient {
 
     /** 坐标点击：短暂按下后抬起 */
     fun click(x: Float, y: Float, durationMs: Long = 30): Boolean {
+        val (start, end) = tapStrokePoints(x, y)
+        val safeDuration = durationMs.coerceIn(1L, 60_000L)
         val svc = service()
         if (svc != null) {
             val path = Path().apply {
-                moveTo(x, y)
-                lineTo(x, y)
+                moveTo(start.first, start.second)
+                lineTo(end.first, end.second)
             }
-            if (dispatch(svc, path, durationMs)) {
+            if (dispatch(svc, path, safeDuration)) {
                 return true
             }
             notifyFallback("手势派发失败（服务异常或超时）")
@@ -38,7 +68,7 @@ object GestureClient {
             notifyFallback("无障碍服务不可用")
         }
         // 增强通道兜底：有 Root 时改用 input
-        return InputFallback.tap(x, y, durationMs).also { ok ->
+        return InputFallback.tap(start.first, start.second, safeDuration).also { ok ->
             if (ok) {
                 notifyFallback("已改用 Root input tap 完成点击")
             }
@@ -51,18 +81,22 @@ object GestureClient {
 
     /** 滑动 */
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 500): Boolean {
+        val sx1 = clampGestureCoord(x1)
+        val sy1 = clampGestureCoord(y1)
+        val sx2 = clampGestureCoord(x2)
+        val sy2 = clampGestureCoord(y2)
         val svc = service()
         if (svc != null) {
             val path = Path().apply {
-                moveTo(x1, y1)
-                lineTo(x2, y2)
+                moveTo(sx1, sy1)
+                lineTo(sx2, sy2)
             }
             if (dispatch(svc, path, durationMs)) return true
             notifyFallback("手势派发失败（服务异常或超时）")
         } else {
             notifyFallback("无障碍服务不可用")
         }
-        return InputFallback.swipe(x1, y1, x2, y2, durationMs).also { ok ->
+        return InputFallback.swipe(sx1, sy1, sx2, sy2, durationMs).also { ok ->
             if (ok) notifyFallback("已改用 Root input swipe 完成滑动")
         }
     }
@@ -74,18 +108,19 @@ object GestureClient {
         startDelayMs: Long = 0
     ): Boolean {
         if (points.size < 2) return false
+        val clamped = points.map { (px, py) -> clampGestureCoord(px) to clampGestureCoord(py) }
         val svc = service()
         if (svc != null) {
             val path = Path().apply {
-                moveTo(points[0].first, points[0].second)
-                points.drop(1).forEach { lineTo(it.first, it.second) }
+                moveTo(clamped[0].first, clamped[0].second)
+                clamped.drop(1).forEach { lineTo(it.first, it.second) }
             }
             if (dispatch(svc, path, durationMs, startDelayMs)) return true
             notifyFallback("手势派发失败（服务异常或超时）")
         } else {
             notifyFallback("无障碍服务不可用")
         }
-        return InputFallback.gestureAsSwipe(points, durationMs).also { ok ->
+        return InputFallback.gestureAsSwipe(clamped, durationMs).also { ok ->
             if (ok) notifyFallback("已改用 Root input swipe 完成（折线退化为直线）")
         }
     }
@@ -99,7 +134,8 @@ object GestureClient {
      */
     fun dispatchRecorded(points: List<Pair<Float, Float>>, durationMs: Long): Boolean {
         val svc = service() ?: return false
-        if (points.isEmpty() || durationMs !in 1..60_000) return false
+        val normalized = normalizeStrokePoints(points)
+        if (normalized.isEmpty() || durationMs !in 1..60_000) return false
         val latch = CountDownLatch(1)
         val completed = java.util.concurrent.atomic.AtomicBoolean(false)
         val expired = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -108,8 +144,8 @@ object GestureClient {
             if (expired.get()) { latch.countDown(); return@post }
             try {
                 val path = Path().apply {
-                    moveTo(points.first().first, points.first().second)
-                    points.drop(1).forEach { lineTo(it.first, it.second) }
+                    moveTo(normalized.first().first, normalized.first().second)
+                    normalized.drop(1).forEach { lineTo(it.first, it.second) }
                 }
                 val gesture = GestureDescription.Builder()
                     .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
@@ -154,9 +190,10 @@ object GestureClient {
         }
         val builder = GestureDescription.Builder()
         for (s in valid) {
+            val clamped = s.points.map { (px, py) -> clampGestureCoord(px) to clampGestureCoord(py) }
             val path = Path().apply {
-                moveTo(s.points[0].first, s.points[0].second)
-                s.points.drop(1).forEach { lineTo(it.first, it.second) }
+                moveTo(clamped[0].first, clamped[0].second)
+                clamped.drop(1).forEach { lineTo(it.first, it.second) }
             }
             builder.addStroke(
                 GestureDescription.StrokeDescription(path, s.startDelayMs, s.durationMs)

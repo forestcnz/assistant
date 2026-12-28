@@ -11,6 +11,7 @@ import android.graphics.Point
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -46,6 +47,7 @@ import android.window.OnBackInvokedDispatcher
 import com.forest.android.assistant.R
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.gesture.GestureClient
+import com.forest.android.assistant.core.gesture.ScriptAccessibilityService
 import com.forest.android.assistant.core.recording.RecordingService
 import com.forest.android.assistant.ui.AppPalette
 import com.forest.android.assistant.ui.AppToast as Toast
@@ -68,6 +70,36 @@ private val TS_CHIP_TEXT = 0xFF4C5B70.toInt()
 private val TS_SEG_BG = 0xFFEEF1F5.toInt()
 private val TS_TIP_BG = 0xFFF5F8FB.toInt()
 private val TS_INFO_BG = 0xFFDCE8F5.toInt()
+
+/** 下一步调度结果：用于在点击真正完成回调后再决定结束还是推进。 */
+internal data class NextStep(val finish: Boolean, val nextIndex: Int, val nextRound: Int)
+
+internal fun computeNextStep(
+    activeIndex: Int,
+    pointCount: Int,
+    round: Int,
+    loopMode: Boolean
+): NextStep = when {
+    !loopMode && activeIndex >= pointCount - 1 -> NextStep(finish = true, nextIndex = -1, nextRound = round)
+    activeIndex < pointCount - 1 -> NextStep(finish = false, nextIndex = activeIndex + 1, nextRound = round)
+    else -> NextStep(finish = false, nextIndex = 0, nextRound = round + 1)
+}
+
+/** 回退为应用悬浮窗时，保证窗口不透明度略低于系统允许的穿透阈值，避免 Android 12+ 拦截点击。 */
+internal fun untrustedPassThroughAlpha(maxObscuringOpacity: Float): Float =
+    (maxObscuringOpacity - 0.02f).coerceIn(0.1f, 0.8f)
+
+internal data class DisplaySnapshot(val width: Int, val height: Int, val rotation: Int)
+
+/** 仅当屏幕真实宽高或旋转角变化时才视为屏幕改变，避免外接键盘/手写笔/主题切换误退临时脚本。 */
+internal fun hasDisplayChanged(prev: DisplaySnapshot?, cur: DisplaySnapshot?): Boolean =
+    prev != null && cur != null && prev != cur
+
+private fun rawXOf(event: MotionEvent): Float =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) event.getRawX(0) else event.rawX
+
+private fun rawYOf(event: MotionEvent): Float =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) event.getRawY(0) else event.rawY
 
 private fun tsRounded(
     fill: Int,
@@ -95,7 +127,8 @@ private fun tsAlphaColor(color: Int, alpha: Float): Int {
  * - 创建时可设置间隔（默认 500ms，50–60000ms）与执行方式（默认循环执行，可选执行一次）；
  * - 定点时点屏幕任意位置添加坐标并自动编号，长按拖动空心圆环可微调，撤销/清空/退出均有确认保护；
  * - 序号标记为透明底色的空心圆环 + 白色描边数字，不填色、不遮挡 APP 内元素；
- * - 执行时标记层窗口切为 FLAG_NOT_TOUCHABLE，只保留独立底栏窗口接收「停止」触摸，
+ * - 会话期优先使用无障碍可信窗口 TYPE_ACCESSIBILITY_OVERLAY，并把标记绘制层与定点触摸层拆开：
+ *   执行/完成时同步移除触摸层，只保留永久不可触摸的标记层与独立底栏窗口，
  *   按编号 1→2→…→n→1… 循环点击（或执行一次），默认一直循环直到手动停止。
  */
 object TempScriptOverlay {
@@ -105,7 +138,8 @@ object TempScriptOverlay {
     private const val MIN_INTERVAL_MS = 50
     private const val MAX_INTERVAL_MS = 60_000
     private const val MAX_POINTS = 99
-    private const val CLICK_DURATION_MS = 30L
+    // 与流程编辑器坐标点击模块的 50ms 对齐，确保 60Hz 平板能稳定采集到多帧触控
+    private const val CLICK_DURATION_MS = 50L
     private const val TOAST_MS = 1800L
     /** 第一轮第一次点击前的延迟，给用户留出看到开始提示后移开手指的时间。 */
     private const val FIRST_CLICK_DELAY_MS = 1000L
@@ -131,6 +165,13 @@ object TempScriptOverlay {
     private var appContext: Context? = null
     private var windowManager: WindowManager? = null
 
+    // 会话期（定点/执行/完成）窗口上下文：优先无障碍服务，确保 TYPE_ACCESSIBILITY_OVERLAY 可信穿透
+    private var sessionContext: Context? = null
+    private var sessionWindowManager: WindowManager? = null
+    private var sessionWindowType: Int = 0
+    private var usingAccessibilityOverlay = false
+    private var recordedDisplay: DisplaySnapshot? = null
+
     private var intervalMs = DEFAULT_INTERVAL_MS
     private var loopMode = true
     private val points = mutableListOf<TempPoint>()
@@ -151,6 +192,8 @@ object TempScriptOverlay {
     private var configBackdrop: View? = null
     private var markerLayer: MarkerLayer? = null
     private var markerParams: WindowManager.LayoutParams? = null
+    private var pickTouchLayer: PickTouchLayer? = null
+    private var pickTouchParams: WindowManager.LayoutParams? = null
     private var barView: TempScriptBar? = null
     private var barParams: WindowManager.LayoutParams? = null
     private var dialogView: View? = null
@@ -173,6 +216,23 @@ object TempScriptOverlay {
 
     /** 临时脚本悬浮层是否正在使用中（用于阻止任务、录制并发启动）。 */
     fun isActive(): Boolean = state != State.IDLE
+
+    private fun activeSessionContext(): Context? = sessionContext ?: appContext
+
+    private fun activeSessionWm(): WindowManager? = sessionWindowManager ?: windowManager
+
+    private fun activeSessionWindowType(): Int =
+        if (sessionWindowType != 0) sessionWindowType else overlayWindowType()
+
+    /** API 30+ 使用 ALWAYS 覆盖长边摄像头区域，避免平板横屏时窗口相对物理屏发生偏移。 */
+    private fun applyFullscreenCutout(lp: WindowManager.LayoutParams) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            lp.setFitInsetsTypes(0)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
 
     /** 顶部短提示的脉冲重绘：仅执行中需要连续动画。 */
     private val pulseTick = object : Runnable {
@@ -214,6 +274,10 @@ object TempScriptOverlay {
         val wm = app.getSystemService(WindowManager::class.java) ?: return
         appContext = app
         windowManager = wm
+        sessionContext = null
+        sessionWindowManager = null
+        sessionWindowType = 0
+        usingAccessibilityOverlay = false
         intervalMs = DEFAULT_INTERVAL_MS
         loopMode = true
         points.clear()
@@ -226,6 +290,7 @@ object TempScriptOverlay {
         activeToastMessage = null
         toastUntil = 0L
         topInsetPx = statusTopInset(app, wm)
+        recordedDisplay = currentDisplaySnapshot(wm)
 
         // 收起任务面板、悬浮球与日志控制台（只切可见性，结束后统一恢复）
         restoreFloatyOnExit = FloatyManager.prepareForPicker()
@@ -245,6 +310,9 @@ object TempScriptOverlay {
      */
     fun onScreenSizeChanged(context: Context) {
         if (state == State.IDLE) return
+        val wm = activeSessionWm() ?: context.getSystemService(WindowManager::class.java)
+        val current = currentDisplaySnapshot(wm)
+        if (!hasDisplayChanged(recordedDisplay, current)) return
         val wasConfig = state == State.CONFIG
         val hadPoints = points.isNotEmpty()
         exitSession()
@@ -254,6 +322,19 @@ object TempScriptOverlay {
             else -> "屏幕方向或尺寸已变化，已退出临时脚本"
         }
         Toast.makeText(context.applicationContext, msg, Toast.LENGTH_LONG).show()
+    }
+
+    /** 无障碍服务解绑/销毁时收尾会话，避免无障碍悬浮窗失效或执行期空转。 */
+    fun onAccessibilityServiceUnbound() {
+        mainHandler.post {
+            if (state != State.IDLE && (usingAccessibilityOverlay || state == State.RUNNING)) {
+                val ctx = (appContext ?: sessionContext)?.applicationContext
+                exitSession()
+                if (ctx != null) {
+                    Toast.makeText(ctx, "无障碍服务已断开，已退出临时脚本", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     // ==================== 创建设置卡片 ====================
@@ -278,10 +359,7 @@ object TempScriptOverlay {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-            if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
+            applyFullscreenCutout(this)
         }
         val lp = WindowManager.LayoutParams(
             width,
@@ -668,7 +746,8 @@ object TempScriptOverlay {
 
     /** 设置确认后进入屏幕定点。 */
     private fun beginPicking(context: Context) {
-        val wm = windowManager ?: return
+        val app = appContext ?: context.applicationContext
+        val wm = windowManager ?: app.getSystemService(WindowManager::class.java) ?: return
         removeConfigWindow()
         clearConfigRefs()
         points.clear()
@@ -680,50 +759,105 @@ object TempScriptOverlay {
         activeToastMessage = null
         toastUntil = 0L
         state = State.PICK
-        if (!attachSessionWindows(context, wm)) {
+        if (!attachSessionWindows(app, wm)) {
             state = State.IDLE
             removeSessionWindows()
-            restoreAfterSessionExit(context, openTools = false)
-            Toast.makeText(context, "无法显示临时脚本悬浮层", Toast.LENGTH_LONG).show()
+            restoreAfterSessionExit(app, openTools = false)
+            Toast.makeText(app, "无法显示临时脚本悬浮层", Toast.LENGTH_LONG).show()
             return
         }
         updateBar()
         markerLayer?.invalidate()
     }
 
-    // ==================== 悬浮窗口（标记层 + 底栏） ====================
+    // ==================== 悬浮窗口（标记层 + 定点触摸层 + 底栏） ====================
 
-    private fun markerWindowParams(touchable: Boolean): WindowManager.LayoutParams {
-        val flags = if (touchable) {
-            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        }
+    private fun markerWindowParams(
+        windowType: Int,
+        isA11yOverlay: Boolean,
+        context: Context
+    ): WindowManager.LayoutParams {
+        // 标记绘制层永久不可触摸、不可聚焦，避免执行/完成期吃掉点击或抢占窗口焦点
+        val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         return WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            overlayWindowType(),
+            windowType,
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            applyFullscreenCutout(this)
+            if (!isA11yOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val maxOpacity = context.getSystemService(InputManager::class.java)
+                    ?.maximumObscuringOpacityForTouch ?: 0.8f
+                alpha = untrustedPassThroughAlpha(maxOpacity)
             }
-            if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
         }
     }
 
-    private fun attachSessionWindows(context: Context, wm: WindowManager): Boolean {
+    private fun pickTouchWindowParams(windowType: Int): WindowManager.LayoutParams =
+        WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            windowType,
+            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            applyFullscreenCutout(this)
+        }
+
+    private var pickTouchAttached = false
+
+    private fun attachSessionWindows(fallbackContext: Context, fallbackWm: WindowManager): Boolean {
+        val a11y = ScriptAccessibilityService.instance
+        val a11yWm = a11y?.getSystemService(WindowManager::class.java)
+        if (a11y != null && a11yWm != null) {
+            if (attachSessionWindowsWith(
+                    a11y,
+                    a11yWm,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    isA11yOverlay = true
+                )
+            ) {
+                return true
+            }
+            Log.w(TAG, "无障碍可信悬浮层挂载失败，回退为应用悬浮窗")
+        }
+        return attachSessionWindowsWith(
+            fallbackContext,
+            fallbackWm,
+            overlayWindowType(),
+            isA11yOverlay = false
+        )
+    }
+
+    private fun attachSessionWindowsWith(
+        context: Context,
+        wm: WindowManager,
+        windowType: Int,
+        isA11yOverlay: Boolean
+    ): Boolean {
+        sessionContext = context
+        sessionWindowManager = wm
+        sessionWindowType = windowType
+        usingAccessibilityOverlay = isA11yOverlay
+        topInsetPx = statusTopInset(context, wm)
+        recordedDisplay = currentDisplaySnapshot(wm)
+
         val layer = MarkerLayer(context)
-        val lpMarker = markerWindowParams(touchable = true)
+        val lpMarker = markerWindowParams(windowType, isA11yOverlay, context)
+        val touch = PickTouchLayer(context)
+        val lpTouch = pickTouchWindowParams(windowType)
         val bar = TempScriptBar(context)
-        val savedBar = loadSavedBarPosition(context)
+        val savedBar = loadSavedBarPosition(appContext ?: context)
         val lpBar = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayWindowType(),
+            windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -732,79 +866,95 @@ object TempScriptOverlay {
             x = savedBar?.first ?: 0
             // 底栏避开导航栏与系统手势区，位置与运行横条的底边预留方式一致
             y = savedBar?.second ?: barBottomInset(context, wm)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-            if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
+            applyFullscreenCutout(this)
         }
         return try {
             wm.addView(layer, lpMarker)
             markerLayer = layer
             markerParams = lpMarker
-            try {
-                wm.addView(bar, lpBar)
-                barView = bar
-                barParams = lpBar
-                if (state == State.PICK) layer.requestFocus()
-                true
-            } catch (e: Exception) {
-                Log.w(TAG, "临时脚本底栏显示失败: ${e.message}")
-                try {
-                    wm.removeViewImmediate(layer)
-                } catch (_: Exception) {
-                }
-                markerLayer = null
-                markerParams = null
-                false
-            }
+            wm.addView(touch, lpTouch)
+            pickTouchLayer = touch
+            pickTouchParams = lpTouch
+            pickTouchAttached = true
+            wm.addView(bar, lpBar)
+            barView = bar
+            barParams = lpBar
+            if (state == State.PICK) touch.requestFocus()
+            true
         } catch (e: Exception) {
-            Log.w(TAG, "临时脚本标记层显示失败: ${e.message}")
+            Log.w(TAG, "临时脚本会话悬浮层显示失败(type=$windowType): ${e.message}")
+            removeSessionWindows()
             false
         }
     }
 
     private fun removeSessionWindows() {
-        val wm = windowManager ?: return
+        val wm = activeSessionWm()
         val bar = barView
+        val touch = pickTouchLayer
         val layer = markerLayer
+        val wasTouchAttached = pickTouchAttached
         barView = null
         barParams = null
+        pickTouchLayer = null
+        pickTouchParams = null
+        pickTouchAttached = false
         markerLayer = null
         markerParams = null
-        if (bar != null) {
-            try {
-                wm.removeViewImmediate(bar)
-            } catch (_: Exception) {
+        if (wm != null) {
+            if (bar != null) {
+                try {
+                    wm.removeViewImmediate(bar)
+                } catch (_: Exception) {
+                }
+            }
+            if (touch != null && (wasTouchAttached || touch.isAttachedToWindow || touch.parent != null)) {
+                try {
+                    wm.removeViewImmediate(touch)
+                } catch (_: Exception) {
+                }
+            }
+            if (layer != null) {
+                try {
+                    wm.removeViewImmediate(layer)
+                } catch (_: Exception) {
+                }
             }
         }
-        if (layer != null) {
-            try {
-                wm.removeViewImmediate(layer)
-            } catch (_: Exception) {
-            }
-        }
+        sessionContext = null
+        sessionWindowManager = null
+        sessionWindowType = 0
+        usingAccessibilityOverlay = false
     }
 
-    /** 执行/完成时标记层不接收触摸，让注入点击落到目标应用；回到定点态后恢复触摸与焦点。 */
-    private fun setMarkerTouchable(touchable: Boolean) {
-        val wm = windowManager ?: return
-        val layer = markerLayer ?: return
-        val lp = markerParams ?: return
-        val desired = if (touchable) {
-            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+    /** 仅在定点态（且无确认框）挂载全屏触摸层；执行/完成/弹窗时同步移除，让点击与焦点回到目标应用。 */
+    private fun setPickTouchEnabled(enabled: Boolean) {
+        val wm = activeSessionWm() ?: return
+        val touch = pickTouchLayer ?: return
+        val lp = pickTouchParams ?: return
+        if (enabled) {
+            if (!pickTouchAttached && !touch.isAttachedToWindow && touch.parent == null) {
+                try {
+                    wm.addView(touch, lp)
+                    pickTouchAttached = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "临时脚本定点触摸层挂载失败: ${e.message}")
+                    return
+                }
+            }
+            touch.requestFocus()
         } else {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        }
-        if (lp.flags != desired) {
-            lp.flags = desired
-            try {
-                wm.updateViewLayout(layer, lp)
-            } catch (e: Exception) {
-                Log.w(TAG, "临时脚本标记层触摸状态切换失败: ${e.message}")
+            touch.cancelTouch()
+            touch.clearFocus()
+            if (pickTouchAttached || touch.isAttachedToWindow || touch.parent != null) {
+                pickTouchAttached = false
+                try {
+                    wm.removeViewImmediate(touch)
+                } catch (e: Exception) {
+                    Log.w(TAG, "临时脚本定点触摸层移除失败: ${e.message}")
+                }
             }
         }
-        if (touchable) layer.requestFocus() else layer.clearFocus()
     }
 
     // ==================== 定点操作 ====================
@@ -903,20 +1053,18 @@ object TempScriptOverlay {
         draggingActive = false
         activeToastMessage = null
         toastUntil = 0L
-        markerLayer?.cancelTouch()
-        // 先让标记层退出触摸，再派发第一个点击，避免首点被悬浮层接走
-        setMarkerTouchable(false)
+        // 同步移除全屏定点触摸层，确保注入点击与窗口焦点直接落到目标应用
+        setPickTouchEnabled(false)
         updateBar()
         markerLayer?.invalidate()
         mainHandler.removeCallbacks(pulseTick)
         mainHandler.postDelayed(pulseTick, PULSE_FRAME_MS)
 
-        // 等窗口触摸状态生效后再派发首点：第一轮首次点击延迟 1000ms，后续由 scheduleNextTick 按间隔触发
+        // 等窗口移除生效后再派发首点：第一轮首次点击延迟 1000ms，后续在点击真正完成后按间隔推进
         val firstTick = Runnable {
             pendingNextTick = null
             if (token != runToken || state != State.RUNNING) return@Runnable
             fireClickAt(activeIndex, token)
-            afterFire(token)
         }
         pendingNextTick = firstTick
         mainHandler.postDelayed(firstTick, FIRST_CLICK_DELAY_MS)
@@ -925,7 +1073,8 @@ object TempScriptOverlay {
     private fun afterFire(token: Int) {
         val n = points.size
         if (n == 0 || token != runToken || state != State.RUNNING) return
-        if (!loopMode && activeIndex == n - 1) {
+        val step = computeNextStep(activeIndex, n, round, loopMode)
+        if (step.finish) {
             finishRun()
             return
         }
@@ -938,17 +1087,16 @@ object TempScriptOverlay {
             if (token != runToken || state != State.RUNNING) return@Runnable
             val n = points.size
             if (n == 0) return@Runnable
-            if (activeIndex < n - 1) {
-                activeIndex++
-            } else {
-                // 默认循环执行：点完最后一个点后回到第 1 个点继续下一轮
-                round++
-                activeIndex = 0
+            val step = computeNextStep(activeIndex, n, round, loopMode)
+            if (step.finish) {
+                finishRun()
+                return@Runnable
             }
+            round = step.nextRound
+            activeIndex = step.nextIndex
             updateBar()
             markerLayer?.invalidate()
             fireClickAt(activeIndex, token)
-            afterFire(token)
         }
         pendingNextTick = runnable
         mainHandler.postDelayed(runnable, intervalMs.toLong())
@@ -968,12 +1116,14 @@ object TempScriptOverlay {
                 Log.w(TAG, "临时脚本点击异常: ${e.message}")
                 false
             }
-            if (!ok) {
-                mainHandler.post {
-                    if (state == State.RUNNING && token == runToken) {
-                        Log.w(TAG, "临时脚本点击失败，已停止")
-                        stopRunInternal("点击失败，已停止")
-                    }
+            mainHandler.post {
+                if (state != State.RUNNING || token != runToken) return@post
+                if (!ok) {
+                    Log.w(TAG, "临时脚本点击失败，已停止")
+                    stopRunInternal("点击失败，已停止")
+                } else {
+                    // 等本次点击真正结束后再推进状态/结束会话，避免单点「执行一次」提前 finishRun 丢点击
+                    afterFire(token)
                 }
             }
         }
@@ -985,7 +1135,7 @@ object TempScriptOverlay {
         state = State.DONE
         activeIndex = -1
         confirmType = null
-        setMarkerTouchable(false)
+        setPickTouchEnabled(false)
         updateBar()
         markerLayer?.invalidate()
     }
@@ -1003,7 +1153,7 @@ object TempScriptOverlay {
         round = 1
         confirmType = null
         removeDialogWindow()
-        setMarkerTouchable(true)
+        setPickTouchEnabled(true)
         updateBar()
         if (markerLayer != null) {
             overlayToast(message)
@@ -1015,23 +1165,21 @@ object TempScriptOverlay {
 
     private fun showConfirm(type: ConfirmType) {
         if (state == State.RUNNING) return
-        val wm = windowManager ?: return
-        val ctx = appContext ?: return
+        val wm = activeSessionWm() ?: return
+        val ctx = activeSessionContext() ?: return
         removeDialogWindow()
         confirmType = type
+        setPickTouchEnabled(false)
         val view = buildDialogView(ctx, type)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            overlayWindowType(),
+            activeSessionWindowType(),
             WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-            if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
+            applyFullscreenCutout(this)
         }
         try {
             wm.addView(view, lp)
@@ -1041,6 +1189,7 @@ object TempScriptOverlay {
             Log.w(TAG, "临时脚本确认框显示失败: ${e.message}")
             confirmType = null
             dialogView = null
+            if (state == State.PICK) setPickTouchEnabled(true)
         }
     }
 
@@ -1088,8 +1237,8 @@ object TempScriptOverlay {
             setOnClickListener { }
         }
 
-        @Suppress("DEPRECATION")
-        val screen = Point().also {
+        val screen = realScreenSizePx(activeSessionWm()) ?: Point().also {
+            @Suppress("DEPRECATION")
             (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getSize(it)
         }
         val cardWidth = minOf((284 * d).toInt(), (screen.x - dp(48)).coerceAtLeast(1))
@@ -1187,7 +1336,7 @@ object TempScriptOverlay {
         val view = dialogView ?: return
         dialogView = null
         try {
-            windowManager?.removeViewImmediate(view)
+            activeSessionWm()?.removeViewImmediate(view)
         } catch (_: Exception) {
         }
     }
@@ -1196,8 +1345,8 @@ object TempScriptOverlay {
         confirmType = null
         removeDialogWindow()
         if (state == State.PICK) {
-            // 确认框关闭后把按键焦点还给定点层，便于继续按系统返回键退出
-            setMarkerTouchable(true)
+            // 确认框关闭后恢复定点触摸层并把按键焦点还给它，便于继续按系统返回键退出
+            setPickTouchEnabled(true)
         }
     }
 
@@ -1211,7 +1360,7 @@ object TempScriptOverlay {
             draggingIndex = -1
             draggingActive = false
             updateBar()
-            if (state == State.PICK) setMarkerTouchable(true)
+            if (state == State.PICK) setPickTouchEnabled(true)
             markerLayer?.invalidate()
             overlayToast("已清空坐标")
         } else {
@@ -1222,7 +1371,7 @@ object TempScriptOverlay {
     // ==================== 退出与清理 ====================
 
     private fun exitSession() {
-        val ctx = appContext
+        val ctx = appContext ?: sessionContext
         cancelRunScheduling()
         runToken++
         pendingToastHide?.let { mainHandler.removeCallbacks(it) }
@@ -1233,6 +1382,7 @@ object TempScriptOverlay {
         removeConfigWindow()
         clearConfigRefs()
         removeSessionWindows()
+        recordedDisplay = null
         points.clear()
         activeIndex = -1
         round = 1
@@ -1293,16 +1443,31 @@ object TempScriptOverlay {
     }
 
     /** 真实屏幕尺寸：避免部分 ROM 上 displayMetrics 虚报导致悬浮条居中/拖动边界不准。 */
-    private fun realScreenSizePx(): Point? {
-        val wm = windowManager ?: return null
+    private fun realScreenSizePx(wm: WindowManager? = activeSessionWm()): Point? {
+        val manager = wm ?: return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.maximumWindowMetrics.bounds
+            val bounds = manager.maximumWindowMetrics.bounds
             return Point(bounds.width(), bounds.height())
         }
         val point = Point()
         @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealSize(point)
+        manager.defaultDisplay.getRealSize(point)
         return point
+    }
+
+    private fun currentDisplaySnapshot(wm: WindowManager? = activeSessionWm()): DisplaySnapshot? {
+        val manager = wm ?: return null
+        val size = realScreenSizePx(manager) ?: return null
+        val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { activeSessionContext()?.display?.rotation }.getOrNull() ?: run {
+                @Suppress("DEPRECATION")
+                manager.defaultDisplay.rotation
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            manager.defaultDisplay.rotation
+        }
+        return DisplaySnapshot(size.x, size.y, rotation)
     }
 
     /** 临时脚本底栏距离屏幕底边的最小预留：避让导航栏与系统手势区，和运行横条一致。 */
@@ -1330,14 +1495,14 @@ object TempScriptOverlay {
 
     /** 内容切换导致悬浮条尺寸变化后，把位置钳回屏幕与系统栏安全区，避免拖到边缘后换状态被挤出屏幕。 */
     private fun clampBarPosition() {
-        val wm = windowManager ?: return
+        val wm = activeSessionWm() ?: return
         val view = barView ?: return
         val lp = barParams ?: return
-        val ctx = appContext ?: return
+        val ctx = activeSessionContext() ?: return
         val vw = view.width
         val vh = view.height
         if (vw <= 0 || vh <= 0) return
-        val screen = realScreenSizePx() ?: return
+        val screen = realScreenSizePx(wm) ?: return
         // Gravity.BOTTOM | CENTER_HORIZONTAL：x 以屏幕中线为零点，y 以屏幕底边为零点且向上为正
         val maxX = ((screen.x - vw) / 2).coerceAtLeast(0)
         val minY = barBottomInset(ctx, wm)
@@ -1355,12 +1520,11 @@ object TempScriptOverlay {
         }
     }
 
-    // ==================== 全屏标记层（透明空心序号 + 顶部提示） ====================
+    // ==================== 全屏标记层（纯绘制，永久不可触摸） ====================
 
     private class MarkerLayer(context: Context) : View(context) {
         private val density = resources.displayMetrics.density
         private val scaledDensity = resources.displayMetrics.scaledDensity
-        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1388,161 +1552,6 @@ object TempScriptOverlay {
         }
         private val rect = RectF()
         private val location = IntArray(2)
-
-        private var draggingPointer = false
-        private var candidateNew = false
-        private var moved = false
-        private var downX = 0f
-        private var downY = 0f
-        private var dragOriginX = 0f
-        private var dragOriginY = 0f
-
-        private val backCallback: OnBackInvokedCallback? =
-            if (Build.VERSION.SDK_INT >= 33) OnBackInvokedCallback { handleMarkerBack() } else null
-
-        init {
-            isFocusable = true
-            isFocusableInTouchMode = true
-        }
-
-        override fun onAttachedToWindow() {
-            super.onAttachedToWindow()
-            if (Build.VERSION.SDK_INT >= 33) {
-                runCatching {
-                    backCallback?.let {
-                        findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
-                            OnBackInvokedDispatcher.PRIORITY_DEFAULT, it
-                        )
-                    }
-                }
-            }
-        }
-
-        override fun onDetachedFromWindow() {
-            if (Build.VERSION.SDK_INT >= 33) {
-                runCatching {
-                    backCallback?.let { findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(it) }
-                }
-            }
-            super.onDetachedFromWindow()
-        }
-
-        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-            val st = TempScriptOverlay.state
-            if (st == TempScriptOverlay.State.PICK && event.keyCode == KeyEvent.KEYCODE_BACK) {
-                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
-                    TempScriptOverlay.handleMarkerBack()
-                }
-                return true
-            }
-            return super.dispatchKeyEvent(event)
-        }
-
-        fun cancelTouch() {
-            draggingPointer = false
-            candidateNew = false
-            moved = false
-            TempScriptOverlay.draggingIndex = -1
-            TempScriptOverlay.draggingActive = false
-            invalidate()
-        }
-
-        private fun findPointNear(x: Float, y: Float): Int {
-            val list = TempScriptOverlay.points
-            val threshold = 22f * density
-            val limit = threshold * threshold
-            var best = -1
-            var bestDist = limit
-            for (i in list.indices) {
-                val dx = list[i].x - x
-                val dy = list[i].y - y
-                val dist = dx * dx + dy * dy
-                if (dist <= bestDist) {
-                    bestDist = dist
-                    best = i
-                }
-            }
-            return best
-        }
-
-        @SuppressLint("ClickableViewAccessibility")
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            val st = TempScriptOverlay.state
-            if (st != TempScriptOverlay.State.PICK) return false
-            if (TempScriptOverlay.confirmType != null) return false
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    val hit = findPointNear(event.rawX, event.rawY)
-                    if (hit >= 0) {
-                        draggingPointer = true
-                        candidateNew = false
-                        moved = false
-                        dragOriginX = event.rawX
-                        dragOriginY = event.rawY
-                        TempScriptOverlay.draggingIndex = hit
-                        TempScriptOverlay.draggingActive = false
-                    } else {
-                        draggingPointer = false
-                        candidateNew = true
-                        moved = false
-                        downX = event.rawX
-                        downY = event.rawY
-                        TempScriptOverlay.draggingIndex = -1
-                        TempScriptOverlay.draggingActive = false
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (draggingPointer) {
-                        val idx = TempScriptOverlay.draggingIndex
-                        val p = TempScriptOverlay.points.getOrNull(idx)
-                        if (p != null) {
-                            val dx = event.rawX - dragOriginX
-                            val dy = event.rawY - dragOriginY
-                            if (!TempScriptOverlay.draggingActive &&
-                                dx * dx + dy * dy > touchSlop * touchSlop
-                            ) {
-                                TempScriptOverlay.draggingActive = true
-                            }
-                            if (TempScriptOverlay.draggingActive) {
-                                val (x, y) = TempScriptOverlay.clampToScreen(event.rawX, event.rawY)
-                                p.x = x
-                                p.y = y
-                                invalidate()
-                            }
-                        }
-                        return true
-                    }
-                    if (candidateNew) {
-                        val dx = event.rawX - downX
-                        val dy = event.rawY - downY
-                        if (dx * dx + dy * dy > touchSlop * touchSlop) moved = true
-                        return true
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (draggingPointer) {
-                        draggingPointer = false
-                        TempScriptOverlay.draggingIndex = -1
-                        TempScriptOverlay.draggingActive = false
-                        invalidate()
-                        return true
-                    }
-                    if (candidateNew) {
-                        candidateNew = false
-                        if (!moved) TempScriptOverlay.addPointAt(event.rawX, event.rawY)
-                        return true
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-                    cancelTouch()
-                    return true
-                }
-            }
-            return true
-        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -1720,6 +1729,189 @@ object TempScriptOverlay {
         }
     }
 
+    // ==================== 定点触摸层（仅定点态挂载，执行/完成/弹窗时同步移除） ====================
+
+    private class PickTouchLayer(context: Context) : View(context) {
+        private val density = resources.displayMetrics.density
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+        private var forwardingToBar = false
+        private var draggingPointer = false
+        private var candidateNew = false
+        private var moved = false
+        private var downX = 0f
+        private var downY = 0f
+        private var dragOriginX = 0f
+        private var dragOriginY = 0f
+
+        private val backCallback: OnBackInvokedCallback? =
+            if (Build.VERSION.SDK_INT >= 33) OnBackInvokedCallback { handleMarkerBack() } else null
+
+        init {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (Build.VERSION.SDK_INT >= 33) {
+                runCatching {
+                    backCallback?.let {
+                        findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                            OnBackInvokedDispatcher.PRIORITY_DEFAULT, it
+                        )
+                    }
+                }
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            if (Build.VERSION.SDK_INT >= 33) {
+                runCatching {
+                    backCallback?.let { findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(it) }
+                }
+            }
+            super.onDetachedFromWindow()
+        }
+
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            val st = TempScriptOverlay.state
+            if (st == TempScriptOverlay.State.PICK && event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                    TempScriptOverlay.handleMarkerBack()
+                }
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        fun cancelTouch() {
+            forwardingToBar = false
+            draggingPointer = false
+            candidateNew = false
+            moved = false
+            TempScriptOverlay.draggingIndex = -1
+            TempScriptOverlay.draggingActive = false
+            TempScriptOverlay.markerLayer?.invalidate()
+        }
+
+        private fun findPointNear(x: Float, y: Float): Int {
+            val list = TempScriptOverlay.points
+            val threshold = 22f * density
+            val limit = threshold * threshold
+            var best = -1
+            var bestDist = limit
+            for (i in list.indices) {
+                val dx = list[i].x - x
+                val dy = list[i].y - y
+                val dist = dx * dx + dy * dy
+                if (dist <= bestDist) {
+                    bestDist = dist
+                    best = i
+                }
+            }
+            return best
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            // 从执行态停止并重新挂载触摸层后，触摸层 Z 序高于底栏，命中底栏的完整事件序列需转发给底栏
+            if (forwardingToBar) {
+                val bar = TempScriptOverlay.barView
+                if (event.actionMasked == MotionEvent.ACTION_UP ||
+                    event.actionMasked == MotionEvent.ACTION_CANCEL
+                ) {
+                    // 先复位标记，避免底栏回调（如点击「▶ 执行」）同步移除本层时留下脏状态
+                    forwardingToBar = false
+                }
+                return bar?.handleForwardedTouch(event) ?: true
+            }
+            val st = TempScriptOverlay.state
+            if (st != TempScriptOverlay.State.PICK) return false
+            if (TempScriptOverlay.confirmType != null) return false
+            val rx = rawXOf(event)
+            val ry = rawYOf(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val bar = TempScriptOverlay.barView
+                    if (bar != null && bar.isPointOnBar(rx, ry)) {
+                        forwardingToBar = true
+                        return bar.handleForwardedTouch(event)
+                    }
+                    val hit = findPointNear(rx, ry)
+                    if (hit >= 0) {
+                        draggingPointer = true
+                        candidateNew = false
+                        moved = false
+                        dragOriginX = rx
+                        dragOriginY = ry
+                        TempScriptOverlay.draggingIndex = hit
+                        TempScriptOverlay.draggingActive = false
+                    } else {
+                        draggingPointer = false
+                        candidateNew = true
+                        moved = false
+                        downX = rx
+                        downY = ry
+                        TempScriptOverlay.draggingIndex = -1
+                        TempScriptOverlay.draggingActive = false
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (draggingPointer) {
+                        val idx = TempScriptOverlay.draggingIndex
+                        val p = TempScriptOverlay.points.getOrNull(idx)
+                        if (p != null) {
+                            val dx = rx - dragOriginX
+                            val dy = ry - dragOriginY
+                            if (!TempScriptOverlay.draggingActive &&
+                                dx * dx + dy * dy > touchSlop * touchSlop
+                            ) {
+                                TempScriptOverlay.draggingActive = true
+                                TempScriptOverlay.markerLayer?.invalidate()
+                            }
+                            if (TempScriptOverlay.draggingActive) {
+                                val (x, y) = TempScriptOverlay.clampToScreen(rx, ry)
+                                p.x = x
+                                p.y = y
+                                TempScriptOverlay.markerLayer?.invalidate()
+                            }
+                        }
+                        return true
+                    }
+                    if (candidateNew) {
+                        val dx = rx - downX
+                        val dy = ry - downY
+                        if (dx * dx + dy * dy > touchSlop * touchSlop) moved = true
+                        return true
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (draggingPointer) {
+                        draggingPointer = false
+                        TempScriptOverlay.draggingIndex = -1
+                        TempScriptOverlay.draggingActive = false
+                        TempScriptOverlay.markerLayer?.invalidate()
+                        return true
+                    }
+                    if (candidateNew) {
+                        candidateNew = false
+                        if (!moved) TempScriptOverlay.addPointAt(rx, ry)
+                        return true
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    cancelTouch()
+                    return true
+                }
+            }
+            return true
+        }
+    }
+
     // ==================== 底部控制条 ====================
 
     private class TempScriptBar(context: Context) : LinearLayout(context) {
@@ -1751,16 +1943,28 @@ object TempScriptOverlay {
             addView(card, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
 
+        fun isPointOnBar(rawX: Float, rawY: Float): Boolean {
+            if (!isAttachedToWindow || width <= 0 || height <= 0) return false
+            val location = IntArray(2)
+            getLocationOnScreen(location)
+            return rawX >= location[0] && rawX < location[0] + width &&
+                rawY >= location[1] && rawY < location[1] + height
+        }
+
+        fun handleForwardedTouch(event: MotionEvent): Boolean = onTouchEvent(event)
+
         /** 记录拖动起点：按住面板任意位置（包括按钮）都先按点击处理，移动超过阈值才转为拖动。 */
         private fun beginDragCandidate(event: MotionEvent) {
-            dragDownX = event.rawX
-            dragDownY = event.rawY
+            val rx = rawXOf(event)
+            val ry = rawYOf(event)
+            dragDownX = rx
+            dragDownY = ry
             val lp = TempScriptOverlay.barParams
             dragStartX = lp?.x ?: 0
             dragStartY = lp?.y ?: 0
             dragging = false
             // 整条底栏统一处理触摸：按钮不再单独消费事件，避免从「停止」等按钮上起手拖动时误触发点击
-            pressTarget = findClickableIn(this, event.rawX, event.rawY)
+            pressTarget = findClickableIn(this, rx, ry)
             pressTarget?.let { target ->
                 pressAlpha = target.alpha
                 target.alpha = 0.72f
@@ -1799,21 +2003,21 @@ object TempScriptOverlay {
         }
 
         private fun exceededSlop(event: MotionEvent): Boolean {
-            val dx = event.rawX - dragDownX
-            val dy = event.rawY - dragDownY
+            val dx = rawXOf(event) - dragDownX
+            val dy = rawYOf(event) - dragDownY
             return dx * dx + dy * dy > touchSlop * touchSlop
         }
 
         /** 拖动面板：直接修改底栏窗口参数并同步位置，松手即停在当前位置。 */
         private fun applyDrag(event: MotionEvent) {
-            val wm = TempScriptOverlay.windowManager ?: return
+            val wm = TempScriptOverlay.activeSessionWm() ?: return
             val lp = TempScriptOverlay.barParams ?: return
-            val screen = TempScriptOverlay.realScreenSizePx() ?: return
+            val screen = TempScriptOverlay.realScreenSizePx(wm) ?: return
             val vw = width.takeIf { it > 0 } ?: measuredWidth
             val vh = height.takeIf { it > 0 } ?: measuredHeight
             if (vw <= 0 || vh <= 0) return
-            val dx = (event.rawX - dragDownX).toInt()
-            val dy = (event.rawY - dragDownY).toInt()
+            val dx = (rawXOf(event) - dragDownX).toInt()
+            val dy = (rawYOf(event) - dragDownY).toInt()
             // Gravity.BOTTOM | CENTER_HORIZONTAL 下：x 相对屏幕中线，y 相对屏幕底边且向上为正
             val maxX = ((screen.x - vw) / 2).coerceAtLeast(0)
             val minY = TempScriptOverlay.barBottomInset(context, wm)
@@ -1856,7 +2060,7 @@ object TempScriptOverlay {
                     dragging = false
                     clearPressedVisual()
                     if (!wasDragging && target != null && target.isEnabled &&
-                        isPointInsideView(target, event.rawX, event.rawY)
+                        isPointInsideView(target, rawXOf(event), rawYOf(event))
                     ) {
                         target.performClick()
                     }

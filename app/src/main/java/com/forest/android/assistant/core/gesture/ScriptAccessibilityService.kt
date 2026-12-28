@@ -31,12 +31,14 @@ class ScriptAccessibilityService : AccessibilityService() {
         // 无障碍连接建立时也会触发。这里只解除实例引用并留日志；
         // 是否算「掉线」交给 AccessibilityGuard 按宽限期统一判定，避免误报刷屏。
         instance = null
+        com.forest.android.assistant.core.floaty.TempScriptOverlay.onAccessibilityServiceUnbound()
         Log.i(TAG, "手势无障碍服务已解绑（等待系统重连）")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         instance = null
+        com.forest.android.assistant.core.floaty.TempScriptOverlay.onAccessibilityServiceUnbound()
         super.onDestroy()
     }
 
