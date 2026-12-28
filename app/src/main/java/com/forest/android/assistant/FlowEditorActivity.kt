@@ -335,7 +335,7 @@ class FlowEditorActivity : ComponentActivity() {
     }
 
     /** 把当前选中的步骤（含子树）保存为常用模板，素材从当前任务或模板复制。 */
-    private fun saveNodeAsTemplate(nodeId: String, name: String, description: String) {
+    internal fun saveNodeAsTemplate(nodeId: String, name: String, description: String) {
         if (draft.templateSaveBusy) return
         val node = draft.document?.find(nodeId)?.node ?: return
         draft.templateSaveBusy = true
@@ -780,29 +780,7 @@ class FlowEditorActivity : ComponentActivity() {
         draft.moveId?.let { id -> MoveNodeSheet(id, running) }
         draft.deleteId?.let { id -> DeleteNodeDialog(id, running) }
         draft.imageTarget?.let { target -> ImagePickerSheet(target, running) }
-        draft.templateSaveNodeId?.let { nodeId ->
-            val node = draft.document?.find(nodeId)?.node
-            if (node == null) {
-                LaunchedEffect(nodeId) { draft.templateSaveNodeId = null }
-            } else {
-                TemplateInfoSheet(
-                    title = "保存为模板",
-                    subtitle = "保存后可在模块库「常用模板」中插入，所有任务均可使用。",
-                    initialName = stepTitle(node).take(50),
-                    initialDescription = "",
-                    confirmLabel = "保存模板",
-                    busy = draft.templateSaveBusy,
-                    error = draft.templateSaveError,
-                    onDismiss = {
-                        if (!draft.templateSaveBusy) {
-                            draft.templateSaveNodeId = null
-                            draft.templateSaveError = null
-                        }
-                    },
-                    onConfirm = { name, description -> saveNodeAsTemplate(nodeId, name, description) }
-                )
-            }
-        }
+        draft.templateSaveNodeId?.let { nodeId -> TemplateSaveSheet(nodeId) }
         if (draft.showLeaveDialog) {
             ConfirmActionSheet(
                 title = "还有未保存的修改",
@@ -1757,7 +1735,7 @@ class FlowEditorActivity : ComponentActivity() {
         }
     }
 
-    private fun stepTitle(node: JSONObject): String {
+    internal fun stepTitle(node: JSONObject): String {
         val base = FlowModuleCatalog.displayName(node)
         val custom = node.optString("title").trim()
         return if (custom.isBlank() || custom == base || custom == node.optString("type")) base else "$base · $custom"

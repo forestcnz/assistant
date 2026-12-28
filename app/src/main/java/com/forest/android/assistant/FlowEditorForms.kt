@@ -232,6 +232,18 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                 }
             }
             }
+            if (node.optString("type") != "switchCase") {
+                TextButton(
+                    onClick = {
+                        draft.templateSaveError = null
+                        draft.templateSaveNodeId = id
+                    },
+                    enabled = !running && !draft.templateSaveBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("保存为模板", color = Color(AppPalette.PRIMARY), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
             TextButton(
                 onClick = { draft.deleteId = id },
                 enabled = !running,
@@ -245,6 +257,33 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
     }
     draft.deleteId?.let { DeleteNodeDialog(it, running) }
     draft.imageTarget?.let { target -> ImagePickerSheet(target, running) }
+    draft.templateSaveNodeId?.let { nodeId -> TemplateSaveSheet(nodeId) }
+}
+
+/** 保存步骤为常用模板的名称/说明弹窗；参数页和大纲操作菜单共用。 */
+@Composable
+internal fun FlowEditorActivity.TemplateSaveSheet(nodeId: String) {
+    val node = draft.document?.find(nodeId)?.node
+    if (node == null) {
+        LaunchedEffect(nodeId) { draft.templateSaveNodeId = null }
+        return
+    }
+    TemplateInfoSheet(
+        title = "保存为模板",
+        subtitle = "保存后可在模块库「常用模板」中插入，所有任务均可使用。",
+        initialName = stepTitle(node).take(50),
+        initialDescription = "",
+        confirmLabel = "保存模板",
+        busy = draft.templateSaveBusy,
+        error = draft.templateSaveError,
+        onDismiss = {
+            if (!draft.templateSaveBusy) {
+                draft.templateSaveNodeId = null
+                draft.templateSaveError = null
+            }
+        },
+        onConfirm = { name, description -> saveNodeAsTemplate(nodeId, name, description) }
+    )
 }
 
 @Composable
