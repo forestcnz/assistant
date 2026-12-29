@@ -85,6 +85,10 @@ object ConsoleOverlay {
     @Volatile
     var runningProgress: (() -> String?)? = null
 
+    /** 悬浮控制台显隐变化回调（供悬浮面板同步「悬浮日志」按钮状态） */
+    @Volatile
+    var onVisibilityChanged: ((Boolean) -> Unit)? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var windowManager: WindowManager? = null
@@ -292,6 +296,7 @@ object ConsoleOverlay {
             refreshFooter()
             mainHandler.postDelayed(refresher, REFRESH_MS)
             Log.i(TAG, "悬浮控制台已显示")
+            onVisibilityChanged?.invoke(true)
             true
         } catch (e: Exception) {
             Log.w(TAG, "悬浮控制台显示失败: ${e.message}")
@@ -301,6 +306,7 @@ object ConsoleOverlay {
     }
 
     fun hide() {
+        val wasShowing = rootView != null
         screenshotVisibility = null
         mainHandler.removeCallbacks(refresher)
         rootView?.let {
@@ -320,6 +326,7 @@ object ConsoleOverlay {
         logWindow.clear()
         logSnapshotGate.invalidate()
         Log.i(TAG, "悬浮控制台已隐藏")
+        if (wasShowing) onVisibilityChanged?.invoke(false)
     }
 
     /** 临时隐藏控制台窗口并暂停轮询，截图时保留整棵视图树。必须在主线程调用。 */

@@ -22,8 +22,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -41,12 +39,12 @@ import com.forest.android.assistant.ui.AppToast as Toast
  * 悬浮窗管理：统一为一个悬浮控件（依赖 SYSTEM_ALERT_WINDOW 权限）。
  *
  * 控件有状态，就地变形而不是叠加多个窗口：
- * - 空闲态：42dp 白环雕雕 Logo 悬浮球，点击展开指挥面板，拖动可移动并自动贴边（位置会记住）；
+ * - 空闲态：42dp 透明底雕雕 Logo 悬浮球，点击展开指挥面板，拖动可移动并自动贴边（位置会记住）；
  * - 运行态：42dp 高深藏青灵动胶囊，显示任务名、队列进度、暂停/继续与停止按钮；独立定位，
  *   首次开始任务时出现在左下角，可拖动到任意位置且不自动贴边，位置单独记住。
  *
  * 展开面板（340dp / 20dp 大圆角）升级为三段式顶栏「任务 | 分组 | 工具」，
- * 选中多个任务后在主按钮上方展示横向待执行队列预览条，工具页新增「悬浮日志」一键开关。
+ * 紧凑双列任务卡片（图标与名称同行展示），工具页新增「悬浮日志」一键开关。
  */
 object FloatyManager {
 
@@ -618,7 +616,7 @@ object FloatyManager {
 
     /**
      * 按当前状态重建胶囊内容：
-     * - 空闲：35dp 圆形悬浮球（品牌图标）；
+     * - 空闲：42dp 透明底圆形悬浮球（品牌图标）；
      * - 运行：显示任务名、进度、暂停/继续与停止按钮的横条。
      * @param reposition 内容尺寸变化后是否重新定位（队列切任务时保持用户拖好的位置）
      */
@@ -767,25 +765,21 @@ object FloatyManager {
     private fun snapMargin(context: Context): Int =
         (SNAP_MARGIN_DP * context.resources.displayMetrics.density).toInt()
 
-    /** 空闲态：42dp 白环圆球 + 轻投影，包裹圆形裁切雕雕形象。 */
+    /** 空闲态：42dp 透明底圆形裁切雕雕形象（无白底）。 */
     private fun ballView(context: Context): View {
         val d = context.resources.displayMetrics.density
-        val outerSize = (BALL_SIZE_DP * d).toInt()
-        val innerSize = (38 * d).toInt()
-        return FrameLayout(context).apply {
-            background = roundedBackground(COLOR_BG, outerSize / 2f, 2 * d, COLOR_BG)
-            elevation = 6 * d
-            layoutParams = LinearLayout.LayoutParams(outerSize, outerSize)
-            addView(ImageView(context).apply {
-                val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.ic_brand_mark)
-                setImageDrawable(RoundedBitmapDrawableFactory.create(context.resources, bitmap).apply {
-                    isCircular = true
-                    setAntiAlias(true)
-                    setFilterBitmap(true)
-                })
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, FrameLayout.LayoutParams(innerSize, innerSize, Gravity.CENTER))
+        val size = (BALL_SIZE_DP * d).toInt()
+        return ImageView(context).apply {
+            val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.ic_brand_mark)
+            setImageDrawable(RoundedBitmapDrawableFactory.create(context.resources, bitmap).apply {
+                isCircular = true
+                setAntiAlias(true)
+                setFilterBitmap(true)
+            })
+            background = null
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = LinearLayout.LayoutParams(size, size)
         }
     }
 
@@ -1088,8 +1082,8 @@ object FloatyManager {
     /**
      * 展开/收起 340dp / 20dp 圆角三段式指挥面板（任务 | 分组 | 工具）：
      * - 顶部居中拖动手柄条（整条头部可拖动）；
-     * - 双列精雕任务卡 + 雾蓝队列序号圆章；
-     * - 底部待执行队列预览条（点击单项移除，一键清空）+ 44dp 圆角主按钮；
+     * - 紧凑双列任务卡（图标与名称同行展示 + 雾蓝队列序号圆章）；
+     * - 底部 44dp 圆角主按钮；
      * - 工具页保留临时脚本首卡，分「拾取与截图」4 格与「操作录制与调试」3 格（新增悬浮日志开关）。
      */
     @SuppressLint("ClickableViewAccessibility", "SetTextI18n")
@@ -1232,7 +1226,7 @@ object FloatyManager {
         // —— 内容容器：任务/分组列表滚动区 + 工具页滚动区 ——
         val list = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(contentInset, (10 * d).toInt(), contentInset, (10 * d).toInt())
+            setPadding(contentInset, (8 * d).toInt(), contentInset, (8 * d).toInt())
         }
         val taskScroll = ScrollView(context).apply {
             addView(list)
@@ -1255,35 +1249,13 @@ object FloatyManager {
         panel.addView(taskScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         panel.addView(toolsScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // —— 底部固定区：待执行队列预览条 + 44dp 圆角主按钮 ——
+        // —— 底部固定区：44dp 圆角主按钮 ——
         val footerDivider = divider(context)
         val footer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(COLOR_BG)
             setPadding(contentInset, (8 * d).toInt(), contentInset, (10 * d).toInt())
         }
-        val queueBarRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            setPadding(0, 0, 0, (8 * d).toInt())
-        }
-        val queueChipContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val queueScroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(queueChipContainer)
-        }
-        val queueClearBtn = textView(context, "清空", 12f, COLOR_TEXT_DIM).apply {
-            setPadding((8 * d).toInt(), (4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt())
-            isClickable = true
-            isFocusable = true
-        }
-        queueBarRow.addView(queueScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        queueBarRow.addView(queueClearBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        footer.addView(queueBarRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val actionHeight = (44 * d).toInt()
         val actionRadius = 14 * d
@@ -1453,13 +1425,15 @@ object FloatyManager {
             val showing = ConsoleOverlay.isShowing()
             consoleBtn.background = panelTouchBackground(
                 roundedBackground(
-                    if (showing) COLOR_INVERSE else AppPalette.SURFACE_CONTAINER_LOW,
-                    12 * d, d,
-                    if (showing) COLOR_INVERSE else COLOR_DIVIDER
+                    if (showing) COLOR_PRIMARY_CONTAINER else AppPalette.SURFACE_CONTAINER_LOW,
+                    12 * d,
+                    if (showing) 1.5f * d else d,
+                    if (showing) COLOR_PRIMARY else COLOR_DIVIDER
                 )
             )
-            consoleIcon.setColorFilter(if (showing) COLOR_ON_PRIMARY else COLOR_PRIMARY)
-            consoleLabel.setTextColor(if (showing) COLOR_ON_PRIMARY else COLOR_TEXT)
+            consoleIcon.setColorFilter(COLOR_PRIMARY)
+            consoleLabel.setTextColor(if (showing) COLOR_PRIMARY_TEXT else COLOR_TEXT)
+            consoleLabel.typeface = if (showing) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
         refreshConsoleBtnState()
         recRow.addView(consoleBtn, LinearLayout.LayoutParams(0, (56 * d).toInt(), 1f).apply { marginStart = (6 * d).toInt() })
@@ -1518,34 +1492,11 @@ object FloatyManager {
             footer.visibility = if (inTools) View.GONE else View.VISIBLE
 
             if (runningTask != null) {
-                queueBarRow.visibility = View.GONE
                 runSelectedButton.visibility = View.GONE
                 runningRow.visibility = View.VISIBLE
             } else {
                 runningRow.visibility = View.GONE
                 runSelectedButton.visibility = if (inGroupList) View.GONE else View.VISIBLE
-                val showQueue = !inGroupList && selected.isNotEmpty()
-                queueBarRow.visibility = if (showQueue) View.VISIBLE else View.GONE
-                if (showQueue) {
-                    queueChipContainer.removeAllViews()
-                    selected.forEachIndexed { idx, name ->
-                        if (idx > 0) {
-                            queueChipContainer.addView(textView(context, " → ", 11f, AppPalette.OUTLINE))
-                        }
-                        val chip = textView(context, "${idx + 1} $name ×", 11f, COLOR_PRIMARY_TEXT).apply {
-                            background = panelTouchBackground(roundedBackground(COLOR_PRIMARY_CONTAINER, 99 * d, 0f, 0))
-                            setPadding((8 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
-                            isSingleLine = true
-                            isClickable = true
-                            isFocusable = true
-                            setOnClickListener {
-                                selected.remove(name)
-                                refreshSelection()
-                            }
-                        }
-                        queueChipContainer.addView(chip)
-                    }
-                }
                 val canRun = selected.isNotEmpty()
                 runSelectedButton.isEnabled = canRun
                 runSelectedButton.setTextColor(if (canRun) COLOR_ON_PRIMARY else COLOR_TEXT_DIM)
@@ -1563,10 +1514,6 @@ object FloatyManager {
         }
 
         runSelectedButton.setOnClickListener { launchQueue(selected.toList()) }
-        queueClearBtn.setOnClickListener {
-            selected.clear()
-            refreshSelection()
-        }
         groupSelectAllBtn.setOnClickListener {
             val g = activeGroup ?: return@setOnClickListener
             val allPicked = g.taskNames.isNotEmpty() && g.taskNames.all { it in selected }
@@ -1658,7 +1605,7 @@ object FloatyManager {
                     })
                 })
             } else {
-                val columnGap = (8 * d).toInt()
+                val columnGap = (6 * d).toInt()
                 val columns = 2
                 visibleTasks.chunked(columns).forEachIndexed { rowIndex, names ->
                     val row = LinearLayout(context).apply {
@@ -1687,7 +1634,7 @@ object FloatyManager {
                         })
                     }
                     list.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
-                        if (rowIndex > 0) topMargin = (8 * d).toInt()
+                        if (rowIndex > 0) topMargin = (6 * d).toInt()
                     })
                 }
             }
@@ -1731,6 +1678,11 @@ object FloatyManager {
             wm.addView(panel, params)
             panelView = panel
             windowManager = wm
+            ConsoleOverlay.onVisibilityChanged = {
+                panel.post {
+                    if (panelView === panel) refreshConsoleBtnState()
+                }
+            }
             hideCapsuleForPanel()
             var hdDownX = 0f
             var hdDownY = 0f
@@ -1818,8 +1770,9 @@ object FloatyManager {
         val isVisual = runCatching { FlowCompiler.isVisual(context, name) }.getOrDefault(false)
         val cell = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            minimumHeight = (62 * d).toInt()
-            setPadding((10 * d).toInt(), (9 * d).toInt(), (10 * d).toInt(), (9 * d).toInt())
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = (46 * d).toInt()
+            setPadding((8 * d).toInt(), (6 * d).toInt(), (8 * d).toInt(), (6 * d).toInt())
             isClickable = true
             isFocusable = true
             setOnClickListener { onToggle() }
@@ -1835,28 +1788,10 @@ object FloatyManager {
                 }
             )
             setColorFilter(if (isVisual) COLOR_PRIMARY else AppPalette.BLUE)
-            setPadding((5 * d).toInt(), (5 * d).toInt(), (5 * d).toInt(), (5 * d).toInt())
-            background = roundedBackground(COLOR_BG, 8 * d, 0f, 0)
+            setPadding((4 * d).toInt(), (4 * d).toInt(), (4 * d).toInt(), (4 * d).toInt())
+            background = roundedBackground(COLOR_BG, 6 * d, 0f, 0)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val badge = textView(context, "", 11f, COLOR_ON_PRIMARY).apply {
-            gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            includeFontPadding = false
-            isSingleLine = true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
-            }
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        val topRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        topRow.addView(icon, LinearLayout.LayoutParams((26 * d).toInt(), (26 * d).toInt()))
-        topRow.addView(Space(context), LinearLayout.LayoutParams(0, 1, 1f))
-        topRow.addView(badge, LinearLayout.LayoutParams((20 * d).toInt(), (20 * d).toInt()))
-
         val label = textView(context, name, 12.5f, COLOR_TEXT).apply {
             typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false
@@ -1864,17 +1799,38 @@ object FloatyManager {
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        val badge = textView(context, "", 10.5f, COLOR_ON_PRIMARY).apply {
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            isSingleLine = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, TypedValue.COMPLEX_UNIT_SP)
+            }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(icon, LinearLayout.LayoutParams((22 * d).toInt(), (22 * d).toInt()))
+        titleRow.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = (6 * d).toInt()
+        })
+        titleRow.addView(badge, LinearLayout.LayoutParams((18 * d).toInt(), (18 * d).toInt()).apply {
+            marginStart = (4 * d).toInt()
+        })
+
         val baseDescription = TaskManager.readConfig(context, name).desc
             .ifBlank { if (isVisual) "流程任务" else "脚本任务" }
-        val description = textView(context, baseDescription, 11f, COLOR_TEXT_DIM).apply {
+        val description = textView(context, baseDescription, 10.5f, COLOR_TEXT_DIM).apply {
             includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        cell.addView(topRow, LinearLayout.LayoutParams(-1, -2))
-        cell.addView(label, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (6 * d).toInt() })
-        cell.addView(description, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (2 * d).toInt() })
+        cell.addView(titleRow, LinearLayout.LayoutParams(-1, -2))
+        cell.addView(description, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (3 * d).toInt() })
         return TaskCellViews(cell, badge, label, description, baseDescription)
     }
 
@@ -1890,19 +1846,19 @@ object FloatyManager {
         views.root.background = panelTouchBackground(
             roundedBackground(
                 if (highlighted) COLOR_PRIMARY_CONTAINER else AppPalette.SURFACE_CONTAINER_LOW,
-                14 * d,
+                12 * d,
                 if (highlighted) 1.5f * d else d,
                 if (highlighted) COLOR_PRIMARY else COLOR_DIVIDER
             )
         )
         views.badge.text = order?.toString() ?: if (running) "▶" else ""
-        views.badge.visibility = if (highlighted) View.VISIBLE else View.INVISIBLE
+        views.badge.visibility = if (highlighted) View.VISIBLE else View.GONE
         views.description.text = if (running) "正在运行" else views.originalDescription
         views.description.setTextColor(if (running) AppPalette.SUCCESS else COLOR_TEXT_DIM)
         views.badge.setTextColor(if (running) COLOR_RUNNING else COLOR_ON_PRIMARY)
         views.badge.background = when {
-            running -> roundedBackground(COLOR_BG, 10 * d, 0f, 0)
-            order != null -> roundedBackground(COLOR_PRIMARY, 10 * d, 0f, 0)
+            running -> roundedBackground(COLOR_BG, 9 * d, 0f, 0)
+            order != null -> roundedBackground(COLOR_PRIMARY, 9 * d, 0f, 0)
             else -> null
         }
         views.label.setTextColor(when {
@@ -1955,6 +1911,7 @@ object FloatyManager {
     // 已移除宿主关闭回调及其降级逻辑，用户的开关意愿统一由应用设置记录。
 
     private fun hideTaskPanel(restoreBall: Boolean = true, immediate: Boolean = false) {
+        ConsoleOverlay.onVisibilityChanged = null
         panelView?.let {
             try {
                 if (immediate) windowManager?.removeViewImmediate(it) else windowManager?.removeView(it)

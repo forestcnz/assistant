@@ -44,7 +44,6 @@ import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.core.task.TaskOrder
 import com.forest.android.assistant.editFlow
 import com.forest.android.assistant.editTask
-import com.forest.android.assistant.openFloatingTasks
 import com.forest.android.assistant.ui.*
 import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
 import com.forest.android.assistant.ui.AppToast as Toast
@@ -65,8 +64,7 @@ internal fun MainActivity.TaskWorkspace(runState: ScriptRunner.RunState) {
         WorkspaceCommandCard(
             readyCount = readyCount,
             running = runState.running,
-            onOpenPermissions = { showPermissionsPage = true },
-            onOpenFloaty = { openFloatingTasks() }
+            onOpenPermissions = { showPermissionsPage = true }
         )
     }
 

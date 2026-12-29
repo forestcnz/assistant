@@ -287,13 +287,12 @@ fun DesignRow(
     }
 }
 
-/** 精简可交互深藏青指挥舱：权限健康状态直达 + 一键唤起悬浮面板。 */
+/** 精简可交互深藏青指挥舱：权限健康状态直达。 */
 @Composable
 fun WorkspaceCommandCard(
     readyCount: Int,
     running: Boolean,
     onOpenPermissions: () -> Unit,
-    onOpenFloaty: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val permOk = readyCount >= 3
@@ -313,7 +312,9 @@ fun WorkspaceCommandCard(
                 )
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                Modifier.fillMaxWidth()
+                    .clickable(onClick = onOpenPermissions)
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -337,7 +338,6 @@ fun WorkspaceCommandCard(
                     Row(
                         Modifier.clip(RoundedCornerShape(50))
                             .background(badgeBg)
-                            .clickable(onClick = onOpenPermissions)
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -351,9 +351,6 @@ fun WorkspaceCommandCard(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1
                         )
-                        CompositionLocalProvider(LocalContentColor provides badgeFg) {
-                            AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(12.dp))
-                        }
                     }
                     Text(
                         if (running) "队列正在后台运行中" else "把重复动作，交给雕雕",
@@ -365,21 +362,8 @@ fun WorkspaceCommandCard(
                         modifier = Modifier.padding(top = 5.dp, start = 2.dp)
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(AppPalette.INVERSE_ACCENT),
-                    contentColor = Color(AppPalette.INVERSE_SURFACE)
-                ) {
-                    Row(
-                        Modifier.heightIn(min = 38.dp)
-                            .clickable(onClick = onOpenFloaty)
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        AppIcon(R.drawable.ic_floaty, modifier = Modifier.size(16.dp))
-                        Text("悬浮面板", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                CompositionLocalProvider(LocalContentColor provides Color(AppPalette.INVERSE_SUBTLE)) {
+                    AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(16.dp))
                 }
             }
         }
