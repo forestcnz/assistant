@@ -22,6 +22,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,6 +31,7 @@ import android.widget.Space
 import android.widget.TextView
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
 import com.forest.android.assistant.R
+import com.forest.android.assistant.core.flow.FlowCompiler
 import com.forest.android.assistant.core.task.TaskGroup
 import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.ui.AppPalette
@@ -38,20 +41,12 @@ import com.forest.android.assistant.ui.AppToast as Toast
  * 悬浮窗管理：统一为一个悬浮控件（依赖 SYSTEM_ALERT_WINDOW 权限）。
  *
  * 控件有状态，就地变形而不是叠加多个窗口：
- * - 空闲态：肥宅雕 Logo 悬浮球，点击展开面板，拖动可移动并自动贴边（位置会记住）；
- * - 运行态：横条显示任务名、队列进度和「停止」按钮；独立定位，首次开始任务时出现在左下角，
- *   可拖动到任意位置且不自动贴边，位置单独记住，任务结束后空闲球回到原来的位置。
+ * - 空闲态：42dp 白环雕雕 Logo 悬浮球，点击展开指挥面板，拖动可移动并自动贴边（位置会记住）；
+ * - 运行态：42dp 高深藏青灵动胶囊，显示任务名、队列进度、暂停/继续与停止按钮；独立定位，
+ *   首次开始任务时出现在左下角，可拖动到任意位置且不自动贴边，位置单独记住。
  *
- * 贴边后空闲球半隐藏：约一半探出屏外，点击先弹出完整显示，再次点击才展开面板；
- * 半隐藏位置与贴边方向都会持久化，重启后保持贴边形态。
- * 「松手自动贴边」可在 App「设置」页关闭：关闭后松手保持完整显示，只把控件钳在屏内。
- *
- * 贴边坐标全部由 [FloatyGeometry] 计算，并统一使用真实显示尺寸（displayMetrics 在部分 ROM 会虚报）。
- *
- * 展开的面板按「任务 / 工具」分区：任务列表可滚动并支持多选（点选顺序即队列执行顺序），
- * 工具区提供取点、取色、选范围、截图、纯坐标录制和完整录制，
- * 底部固定提供执行入口，悬浮窗总开关由 App「设置」页管理。
- * 对应设计 docs/README.md 第 4.5 节「悬浮与调试工具」。
+ * 展开面板（340dp / 20dp 大圆角）升级为三段式顶栏「任务 | 分组 | 工具」，
+ * 选中多个任务后在主按钮上方展示横向待执行队列预览条，工具页新增「悬浮日志」一键开关。
  */
 object FloatyManager {
 
@@ -78,12 +73,13 @@ object FloatyManager {
     private const val SNAP_MARGIN_DP = 6
 
     /** 空闲球尺寸（dp），与 ballView 保持一致 */
-    private const val BALL_SIZE_DP = 35
+    private const val BALL_SIZE_DP = 42
 
-    private const val RUNNING_BAR_WIDTH_DP = 212
-    private const val RUNNING_BAR_MIN_HEIGHT_DP = 29
+    /** 运行态灵动胶囊尺寸 */
+    private const val RUNNING_BAR_WIDTH_DP = 256
+    private const val RUNNING_BAR_MIN_HEIGHT_DP = 42
 
-    // 配色（悬浮窗沿用 App 的暖白/深绿灰主题，保证在其他应用之上也可读）
+    // 配色：100% 沿用 AppPalette 雾蓝暖白精确色板
     private const val COLOR_BG = AppPalette.SURFACE
     private const val COLOR_BG_TOP = AppPalette.BACKGROUND
     private const val COLOR_TEXT = AppPalette.ON_SURFACE
@@ -95,6 +91,12 @@ object FloatyManager {
     private const val COLOR_RUNNING = AppPalette.PRIMARY
     private const val COLOR_STOP = AppPalette.ERROR
     private const val COLOR_DIVIDER = AppPalette.OUTLINE_VARIANT
+    private const val COLOR_INVERSE = AppPalette.INVERSE_SURFACE
+    private const val COLOR_INVERSE_SUBTLE = AppPalette.INVERSE_SUBTLE
+    private const val COLOR_INVERSE_ACCENT = AppPalette.INVERSE_ACCENT
+    private const val COLOR_ACTIVE_DOT = 0xFF7DD3B0.toInt()
+    private const val COLOR_INVERSE_STROKE = 0x26FFFFFF
+    private const val COLOR_INVERSE_BTN_BG = 0x28FFFFFF
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -638,7 +640,7 @@ object FloatyManager {
             capsule.elevation = 0f
             capsule.setPadding(0, 0, 0, 0)
             capsule.background = null
-            capsule.alpha = 0.92f
+            capsule.alpha = 0.96f
             capsule.contentDescription = "雕雕悬浮球，点击展开任务面板"
             capsule.addView(ballView(context))
         } else {
@@ -709,8 +711,6 @@ object FloatyManager {
         val saved = loadRunningPosition(context)
         params.gravity = Gravity.TOP or Gravity.START
         params.width = width
-        // 没有历史位置时落在左下角：左边距与空闲球的贴边边距一致，底边避开导航栏和系统手势区。
-        // 有历史位置时按当前屏幕重新钳位，转屏或分辨率变化后仍完整可见。
         params.x = FloatyGeometry.clampX(saved?.first ?: snapMargin(context), width, screen.x)
         params.y = FloatyGeometry.clampY(
             saved?.second ?: (bottom - height).coerceAtLeast(0), height, bottom
@@ -767,22 +767,25 @@ object FloatyManager {
     private fun snapMargin(context: Context): Int =
         (SNAP_MARGIN_DP * context.resources.displayMetrics.density).toInt()
 
-    /** 空闲态：圆形角色图片（不带状态点，悬浮球保持干净） */
+    /** 空闲态：42dp 白环圆球 + 轻投影，包裹圆形裁切雕雕形象。 */
     private fun ballView(context: Context): View {
         val d = context.resources.displayMetrics.density
-        val size = (BALL_SIZE_DP * d).toInt()
-        return android.widget.ImageView(context).apply {
-            val bitmap = BitmapFactory.decodeResource(
-                context.resources, com.forest.android.assistant.R.drawable.ic_brand_mark
-            )
-            setImageDrawable(RoundedBitmapDrawableFactory.create(context.resources, bitmap).apply {
-                isCircular = true
-                setAntiAlias(true)
-                setFilterBitmap(true)
-            })
-            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-            // 直接圆形裁切图片，无需底板，也不依赖悬浮窗口的硬件加速。
-            layoutParams = LinearLayout.LayoutParams(size, size)
+        val outerSize = (BALL_SIZE_DP * d).toInt()
+        val innerSize = (38 * d).toInt()
+        return FrameLayout(context).apply {
+            background = roundedBackground(COLOR_BG, outerSize / 2f, 2 * d, COLOR_BG)
+            elevation = 6 * d
+            layoutParams = LinearLayout.LayoutParams(outerSize, outerSize)
+            addView(ImageView(context).apply {
+                val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.ic_brand_mark)
+                setImageDrawable(RoundedBitmapDrawableFactory.create(context.resources, bitmap).apply {
+                    isCircular = true
+                    setAntiAlias(true)
+                    setFilterBitmap(true)
+                })
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, FrameLayout.LayoutParams(innerSize, innerSize, Gravity.CENTER))
         }
     }
 
@@ -793,21 +796,21 @@ object FloatyManager {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = (RUNNING_BAR_MIN_HEIGHT_DP * d).toInt()
             alpha = 1f
-            elevation = 8 * d
-            background = roundedBackground(COLOR_BG, 12 * d, 0f, 0)
-            setPadding((8 * d).toInt(), (2 * d).toInt(), (8 * d).toInt(), (2 * d).toInt())
+            elevation = 10 * d
+            background = roundedBackground(COLOR_INVERSE, 21 * d, d, COLOR_INVERSE_STROKE)
+            setPadding((12 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
             contentDescription = null
             addView(
                 View(context).apply {
-                    background = roundedBackground(if (runningPaused) AppPalette.TERTIARY else COLOR_RUNNING, 4 * d, 0f, 0)
+                    background = roundedBackground(if (runningPaused) COLOR_INVERSE_ACCENT else COLOR_ACTIVE_DOT, 4 * d, 0f, 0)
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 },
-                LinearLayout.LayoutParams((6 * d).toInt(), (6 * d).toInt()).apply {
-                    marginEnd = (6 * d).toInt()
+                LinearLayout.LayoutParams((8 * d).toInt(), (8 * d).toInt()).apply {
+                    marginEnd = (7 * d).toInt()
                 }
             )
             runningProgress?.let { progress ->
-                addView(textView(context, "[$progress]", 11f, COLOR_TEXT_DIM).apply {
+                addView(textView(context, "[$progress]", 11f, COLOR_INVERSE_SUBTLE).apply {
                     isSingleLine = true
                     includeFontPadding = false
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -815,7 +818,7 @@ object FloatyManager {
                 })
             }
             addView(
-                textView(context, task, 13f, COLOR_TEXT).apply {
+                textView(context, task, 13f, COLOR_ON_PRIMARY).apply {
                     typeface = Typeface.DEFAULT_BOLD
                     includeFontPadding = false
                     isSingleLine = true
@@ -830,16 +833,16 @@ object FloatyManager {
                 context,
                 if (runningPaused) "继续" else "暂停",
                 12f,
-                if (runningPaused) COLOR_ON_PRIMARY else COLOR_PRIMARY_TEXT
+                COLOR_ON_PRIMARY
             ).apply {
                 gravity = Gravity.CENTER
                 typeface = Typeface.DEFAULT_BOLD
                 isSingleLine = true
                 includeFontPadding = false
-                minimumHeight = (24 * d).toInt()
-                setPadding((8 * d).toInt(), (2 * d).toInt(), (8 * d).toInt(), (2 * d).toInt())
+                minimumHeight = (30 * d).toInt()
+                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
                 background = panelTouchBackground(
-                    roundedBackground(if (runningPaused) COLOR_PRIMARY else COLOR_PRIMARY_CONTAINER, 8 * d, 0f, 0)
+                    roundedBackground(if (runningPaused) COLOR_PRIMARY else COLOR_INVERSE_BTN_BG, 10 * d, 0f, 0)
                 )
                 contentDescription = if (runningPaused) "继续任务" else "暂停任务"
                 isFocusable = true
@@ -851,7 +854,7 @@ object FloatyManager {
             addView(
                 pauseView,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = (6 * d).toInt()
+                    marginStart = (8 * d).toInt()
                 }
             )
             val stopView = textView(context, "停止", 12f, COLOR_ON_PRIMARY).apply {
@@ -859,21 +862,20 @@ object FloatyManager {
                 typeface = Typeface.DEFAULT_BOLD
                 isSingleLine = true
                 includeFontPadding = false
-                minimumHeight = (24 * d).toInt()
-                setPadding((8 * d).toInt(), (2 * d).toInt(), (8 * d).toInt(), (2 * d).toInt())
-                background = panelTouchBackground(roundedBackground(COLOR_STOP, 8 * d, 0f, 0))
+                minimumHeight = (30 * d).toInt()
+                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                background = panelTouchBackground(roundedBackground(COLOR_STOP, 10 * d, 0f, 0))
                 contentDescription = "停止任务"
                 isFocusable = true
                 setOnClickListener { onStopClicked?.invoke() }
-                // 点击由外层胶囊统一判定：子视图不消费触摸，从停止区域起手拖动也能移动运行条，
-                // 松手时只有未发生拖动且落在该区域内才 performClick 触发停止。
+                // 点击由外层胶囊统一判定：子视图不消费触摸，从停止区域起手拖动也能移动运行条。
                 isClickable = false
             }
             runningStopView = stopView
             addView(
                 stopView,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = (4 * d).toInt()
+                    marginStart = (5 * d).toInt()
                 }
             )
         }
@@ -1078,20 +1080,19 @@ object FloatyManager {
         val density = context.resources.displayMetrics.density
         val wm = context.getSystemService(WindowManager::class.java)
         val displaySize = android.graphics.Point().also { wm.defaultDisplay.getSize(it) }
-        return minOf((displaySize.y - 48 * density).toInt(), (320 * density).toInt()).coerceAtLeast(1)
+        return minOf((displaySize.y - 48 * density).toInt(), (368 * density).toInt()).coerceAtLeast(1)
     }
 
+    private enum class PanelTab { TASKS, GROUPS, TOOLS }
+
     /**
-     * 展开/收起面板（每次展开重新读取任务列表与运行状态）。
-     * 布局：深绿灰标题栏 + 暖白内容区，自上而下 = 头部（Logo + 标题 + 列表切换 + 收起） /
-     * 双列任务列表 / 固定底栏（快捷工具、执行或停止分别占一行）。
-     * 任务格子支持多选：点选顺序即队列执行顺序（再次点选取消），主按钮按该顺序依次执行；
-     * 长按某个任务可立即单独运行它。
-     * 当前交互已取消长按执行，统一通过点选队列和底部按钮启动。
-     * 面板按内容高度在屏幕正中显示；任务较多时列表滚动，工具入口与底栏固定。
-     * 面板展开期间悬浮球暂时隐藏（避免遮挡），收起面板时自动恢复。
-     * 按住面板标题栏（「任务列表」区域）可整体拖动面板，✕ 按钮与列表滚动不受影响。
+     * 展开/收起 340dp / 20dp 圆角三段式指挥面板（任务 | 分组 | 工具）：
+     * - 顶部居中拖动手柄条（整条头部可拖动）；
+     * - 双列精雕任务卡 + 雾蓝队列序号圆章；
+     * - 底部待执行队列预览条（点击单项移除，一键清空）+ 44dp 圆角主按钮；
+     * - 工具页保留临时脚本首卡，分「拾取与截图」4 格与「操作录制与调试」3 格（新增悬浮日志开关）。
      */
+    @SuppressLint("ClickableViewAccessibility", "SetTextI18n")
     private fun toggleTaskPanel(
         context: Context,
         wm: WindowManager,
@@ -1108,136 +1109,368 @@ object FloatyManager {
             Toast.makeText(context, "读取任务分组失败：${it.message}", Toast.LENGTH_LONG).show()
             emptyList()
         }.map { it.copy(taskNames = it.taskNames.filter(availableTasks::contains)) }
+
         var activeGroup: TaskGroup? = null
-        var showingGroups = prefs(context).getBoolean(KEY_PANEL_GROUPS, false)
-        var visibleTasks = if (showingGroups) emptyList() else tasks
+        var currentTab = when {
+            openTools -> PanelTab.TOOLS
+            prefs(context).getBoolean(KEY_PANEL_GROUPS, false) -> PanelTab.GROUPS
+            else -> PanelTab.TASKS
+        }
+        var visibleTasks = if (currentTab == PanelTab.GROUPS) emptyList() else tasks
+        val selected = mutableListOf<String>()
         val d = context.resources.displayMetrics.density
         Log.i(TAG, "展开面板, 任务数=${tasks.size}, 运行中=${runningTask ?: "无"}")
 
-        // 使用当前显示区域限制面板高度；只有任务列表滚动，工具区和底部执行入口始终留在窗口内。
         @Suppress("DEPRECATION")
         val displaySize = android.graphics.Point().also { wm.defaultDisplay.getSize(it) }
-        // 任务与分组面板共用原高度上限的一半，较长列表在面板内滚动。
-        // 窗口固定为 320dp，切换列表与工具时不随内容收缩；小屏只按可用屏高限制。
         val panelHeight = taskPanelHeightPx(context)
-        // 窄屏保留两侧各 12dp 的操作边距。
-        val panelW = (360 * d).toInt()
+        val panelW = (340 * d).toInt()
             .coerceAtMost((displaySize.x - 24 * d).toInt()).coerceAtLeast(1)
         val contentInset = (12 * d).toInt()
 
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBackground(COLOR_BG_TOP, 10 * d, d, AppPalette.OUTLINE_VARIANT)
-            elevation = 16 * d
+            background = roundedBackground(COLOR_BG, 20 * d, d, COLOR_DIVIDER)
+            elevation = 18 * d
             clipToOutline = true
         }
 
-        // —— 头部：Logo + 标题 + 列表切换 + 关闭（按住头部可整体拖动面板） ——
+        // —— 顶部可拖动头栏：居中拖动手柄 + 三段式切换或分组返回头 ——
         val header = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(contentInset, (8 * d).toInt(), contentInset, (10 * d).toInt())
+            setBackgroundColor(COLOR_BG)
+        }
+        header.addView(
+            View(context).apply {
+                background = roundedBackground(COLOR_DIVIDER, 2 * d, 0f, 0)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            },
+            LinearLayout.LayoutParams((36 * d).toInt(), (4 * d).toInt()).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = (8 * d).toInt()
+            }
+        )
+
+        val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(contentInset, (3 * d).toInt(), (6 * d).toInt(), (3 * d).toInt())
-            // 深绿灰标题栏与暖白内容区形成稳定层级，整条标题栏仍可拖动。
-            // 标题栏更新为浅色，与设计稿共用面板底色，保留原来的拖动区域。
-            setBackgroundColor(COLOR_BG_TOP)
         }
-        val headerLogo = ImageView(context).apply {
-            setImageResource(R.drawable.ic_brand_mark)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        val backToTasks = ImageView(context).apply {
+
+        val backButton = ImageView(context).apply {
             setImageResource(R.drawable.ic_back)
             setColorFilter(COLOR_TEXT)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            // 悬浮页返回入口同步缩小，窗口与标题栏高度保持固定。
             setPadding((7 * d).toInt(), (7 * d).toInt(), (7 * d).toInt(), (7 * d).toInt())
-            contentDescription = "返回任务列表"
-            background = panelTouchBackground(roundedBackground(COLOR_BG, 10 * d, d, COLOR_DIVIDER))
+            contentDescription = "返回分组列表"
+            background = panelTouchBackground(roundedBackground(AppPalette.SURFACE_CONTAINER, 10 * d, 0f, 0))
             isClickable = true
             isFocusable = true
             visibility = View.GONE
         }
-        header.addView(backToTasks, LinearLayout.LayoutParams((32 * d).toInt(), (32 * d).toInt()).apply {
-            marginEnd = (5 * d).toInt()
-        })
-        header.addView(headerLogo, LinearLayout.LayoutParams((26 * d).toInt(), (26 * d).toInt()).apply {
-            marginEnd = (8 * d).toInt()
-        })
-        val titleLabel = textView(context, "任务面板", 16f, COLOR_TEXT).apply {
-            // 标题独占一行并垂直居中，保留字体上下空间，避免中文字形贴边或裁切。
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            includeFontPadding = true
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding((4 * d).toInt(), 0, (8 * d).toInt(), 0)
+        val groupTitleView = textView(context, "", 14f, COLOR_TEXT).apply {
+            typeface = Typeface.DEFAULT_BOLD
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+            setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
         }
-        val pageSwitch = ImageView(context).apply {
-            setImageResource(R.drawable.ic_switch_lists)
-            setColorFilter(COLOR_PRIMARY)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding((10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt())
-            background = panelTouchBackground(roundedBackground(COLOR_BG, 6 * d, d, COLOR_DIVIDER))
+        val groupSelectAllBtn = textView(context, "全选", 12f, COLOR_PRIMARY).apply {
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            minimumHeight = (30 * d).toInt()
+            setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+            background = panelTouchBackground(roundedBackground(COLOR_PRIMARY_CONTAINER, 10 * d, 0f, 0))
             isClickable = true
             isFocusable = true
             visibility = View.GONE
         }
-        header.addView(titleLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        header.addView(pageSwitch, LinearLayout.LayoutParams((32 * d).toInt(), (32 * d).toInt()))
-        header.addView(
-            textView(context, "✕", 16f, COLOR_TEXT).apply {
+
+        // 三段式顶栏：任务 | 分组 | 工具
+        val segmentContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBackground(AppPalette.SURFACE_CONTAINER, 12 * d, 0f, 0)
+            val pad = (3 * d).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        val tabButtons = LinkedHashMap<PanelTab, TextView>()
+        listOf(PanelTab.TASKS to "任务", PanelTab.GROUPS to "分组", PanelTab.TOOLS to "工具").forEach { (tab, label) ->
+            val btn = textView(context, label, 12f, COLOR_TEXT_DIM).apply {
                 gravity = Gravity.CENTER
-                contentDescription = "收起任务列表"
-                background = panelTouchBackground(roundedBackground(COLOR_BG, 6 * d, d, COLOR_DIVIDER))
+                isSingleLine = true
                 isClickable = true
                 isFocusable = true
-                setOnClickListener { hideTaskPanel() }
-            },
-            LinearLayout.LayoutParams((32 * d).toInt(), (32 * d).toInt()).apply {
-                marginStart = (6 * d).toInt()
+                minimumHeight = (28 * d).toInt()
             }
-        )
-        // 固定标题栏高度，返回按钮和切换按钮的显隐不会改变窗口布局。
-        panel.addView(header, LinearLayout.LayoutParams(-1, (50 * d).toInt()))
-        // 分段切换替代旧的双箭头，分组详情中隐藏切换项。
-        // 入口现统一放回标题栏，移除分段栏后为至少三条任务留出完整空间。
-
-        // 多选操作提示由任务格子的序号与选中态承载，不再单独占用提示行。
-        // —— 双列任务列表，独立滚动 ——
-        // 任务格子恢复双列排布（每行两个任务），仍使用独立滚动容器。
-        val list = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(contentInset, (5 * d).toInt(), contentInset, (4 * d).toInt())
+            tabButtons[tab] = btn
+            segmentContainer.addView(btn, LinearLayout.LayoutParams(0, (28 * d).toInt(), 1f))
         }
 
-        // 多选状态：列表顺序 = 队列执行顺序（点选先后决定先后）
-        val selected = activeGroup?.taskNames?.toMutableList() ?: mutableListOf()
-        val selectionCount = textView(context, "已选 ${selected.size} 个任务", 10f, COLOR_TEXT_DIM)
-        var resetTaskScroll: () -> Unit = {}
-        val cellHolders = LinkedHashMap<String, TaskCellViews>()
-        val actionHeight = (40 * d).toInt()
-        val actionRadius = 6 * d
+        val closeBtn = textView(context, "✕", 14f, COLOR_TEXT_DIM).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "收起指挥面板"
+            background = panelTouchBackground(roundedBackground(AppPalette.SURFACE_CONTAINER, 10 * d, 0f, 0))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { hideTaskPanel() }
+        }
 
-        // 主按钮：未选任务时置灰；选中后按点选顺序执行整个队列
-        val runSelectedButton = textView(context, "请先选择任务", 13f, COLOR_ON_PRIMARY).apply {
+        headerRow.addView(backButton, LinearLayout.LayoutParams((32 * d).toInt(), (32 * d).toInt()))
+        headerRow.addView(groupTitleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        headerRow.addView(groupSelectAllBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (32 * d).toInt()).apply {
+            marginEnd = (6 * d).toInt()
+        })
+        headerRow.addView(segmentContainer, LinearLayout.LayoutParams(0, (34 * d).toInt(), 1f))
+        headerRow.addView(closeBtn, LinearLayout.LayoutParams((32 * d).toInt(), (32 * d).toInt()).apply {
+            marginStart = (8 * d).toInt()
+        })
+        header.addView(headerRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (34 * d).toInt()))
+        panel.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        panel.addView(divider(context))
+
+        // —— 内容容器：任务/分组列表滚动区 + 工具页滚动区 ——
+        val list = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(contentInset, (10 * d).toInt(), contentInset, (10 * d).toInt())
+        }
+        val taskScroll = ScrollView(context).apply {
+            addView(list)
+            isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        }
+        val toolsArea = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(contentInset, (10 * d).toInt(), contentInset, (12 * d).toInt())
+        }
+        val toolsScroll = ScrollView(context).apply {
+            addView(toolsArea)
+            isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            visibility = View.GONE
+        }
+        panel.addView(taskScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        panel.addView(toolsScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // —— 底部固定区：待执行队列预览条 + 44dp 圆角主按钮 ——
+        val footerDivider = divider(context)
+        val footer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(COLOR_BG)
+            setPadding(contentInset, (8 * d).toInt(), contentInset, (10 * d).toInt())
+        }
+        val queueBarRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, 0, 0, (8 * d).toInt())
+        }
+        val queueChipContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val queueScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(queueChipContainer)
+        }
+        val queueClearBtn = textView(context, "清空", 12f, COLOR_TEXT_DIM).apply {
+            setPadding((8 * d).toInt(), (4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt())
+            isClickable = true
+            isFocusable = true
+        }
+        queueBarRow.addView(queueScroll, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        queueBarRow.addView(queueClearBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        footer.addView(queueBarRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val actionHeight = (44 * d).toInt()
+        val actionRadius = 14 * d
+        val runSelectedButton = textView(context, "请点选上方任务加入队列", 14f, COLOR_TEXT_DIM).apply {
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
-            background = panelTouchBackground(roundedBackground(COLOR_PRIMARY, actionRadius, 0f, 0))
+            background = panelTouchBackground(roundedBackground(AppPalette.SURFACE_CONTAINER, actionRadius, 0f, 0))
             minimumHeight = actionHeight
-            setPadding((10 * d).toInt(), (3 * d).toInt(), (10 * d).toInt(), (3 * d).toInt())
-            alpha = 0.4f
+            setPadding((12 * d).toInt(), (4 * d).toInt(), (12 * d).toInt(), (4 * d).toInt())
             isEnabled = false
             isClickable = true
             isFocusable = true
+        }
+        footer.addView(runSelectedButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, actionHeight))
+
+        val runningRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        val panelPauseBtn = textView(
+            context,
+            if (runningPaused) "▶ 继续运行" else "⏸ 暂停任务",
+            14f,
+            if (runningPaused) COLOR_ON_PRIMARY else COLOR_PRIMARY_TEXT
+        ).apply {
+            background = panelTouchBackground(
+                roundedBackground(if (runningPaused) COLOR_PRIMARY else COLOR_PRIMARY_CONTAINER, actionRadius, 0f, 0)
+            )
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            minimumHeight = actionHeight
+            isClickable = true
+            isFocusable = true
             setOnClickListener {
-                if (selected.isEmpty() || runningTask != null) return@setOnClickListener
-                // 分组内的排列只用于展示，实际执行顺序始终按用户点选先后排列。
-                val queue = selected.toList()
+                Log.i(TAG, "面板暂停/继续按钮点击")
+                hideTaskPanel()
+                onPauseToggleClicked?.invoke()
+            }
+        }
+        val panelStopBtn = textView(context, "■ 停止任务", 14f, COLOR_ON_PRIMARY).apply {
+            background = panelTouchBackground(roundedBackground(COLOR_STOP, actionRadius, 0f, 0))
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            minimumHeight = actionHeight
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                Log.i(TAG, "面板停止按钮点击")
+                hideTaskPanel()
+                onStopClicked?.invoke()
+            }
+        }
+        runningRow.addView(panelPauseBtn, LinearLayout.LayoutParams(0, actionHeight, 1f).apply { marginEnd = (8 * d).toInt() })
+        runningRow.addView(panelStopBtn, LinearLayout.LayoutParams(0, actionHeight, 1f))
+        footer.addView(runningRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, actionHeight))
+
+        panel.addView(footerDivider)
+        panel.addView(footer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        // —— 构建工具页 ——
+        var refreshConsoleBtnState: () -> Unit = {}
+        val tempScriptCard = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * d).toInt(), (12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt())
+            background = panelTouchBackground(roundedBackground(COLOR_PRIMARY_CONTAINER, 16 * d, d, 0xFFC9DBEC.toInt()))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "打开临时脚本"
+            setOnClickListener { TempScriptOverlay.showCreate(context) }
+        }
+        tempScriptCard.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_temp_script)
+            setColorFilter(COLOR_ON_PRIMARY)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = roundedBackground(COLOR_PRIMARY, 12 * d, 0f, 0)
+            val pad = (9 * d).toInt()
+            setPadding(pad, pad, pad, pad)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams((40 * d).toInt(), (40 * d).toInt()).apply { marginEnd = (10 * d).toInt() })
+        val tempCopy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val tempTitleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        tempTitleRow.addView(textView(context, "临时脚本", 14f, COLOR_TEXT).apply { typeface = Typeface.DEFAULT_BOLD })
+        tempTitleRow.addView(textView(context, "新", 11f, AppPalette.ON_SAND_CONTAINER).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedBackground(AppPalette.SAND_CONTAINER, 6 * d, 0f, 0)
+            setPadding((6 * d).toInt(), (1 * d).toInt(), (6 * d).toInt(), (1 * d).toInt())
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = (6 * d).toInt() })
+        tempCopy.addView(tempTitleRow)
+        tempCopy.addView(textView(context, "在屏幕上点选坐标，按 1、2、3 循环点击", 11f, COLOR_TEXT_DIM).apply {
+            setPadding(0, (2 * d).toInt(), 0, 0)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        tempScriptCard.addView(tempCopy, LinearLayout.LayoutParams(0, -2, 1f))
+        tempScriptCard.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_arrow)
+            setColorFilter(COLOR_PRIMARY)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams((16 * d).toInt(), (16 * d).toInt()).apply { marginStart = (4 * d).toInt() })
+        toolsArea.addView(tempScriptCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (10 * d).toInt() })
+
+        toolsArea.addView(textView(context, "拾取与截图", 12f, COLOR_TEXT_DIM).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding((2 * d).toInt(), 0, (2 * d).toInt(), (6 * d).toInt())
+        })
+        val pickRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            Triple(R.drawable.ic_tool_point, "取坐标") { PickerOverlay.show(context, PickerOverlay.Mode.POINT) },
+            Triple(R.drawable.ic_tool_color, "取色") { PickerOverlay.show(context, PickerOverlay.Mode.COLOR) },
+            Triple(R.drawable.ic_tool_region, "选范围") { PickerOverlay.show(context, PickerOverlay.Mode.REGION) },
+            Triple(R.drawable.ic_tool_shot, "截图") { PickerOverlay.show(context, PickerOverlay.Mode.SCREENSHOT) }
+        ).forEachIndexed { idx, (iconRes, label, action) ->
+            pickRow.addView(toolIconButton(context, iconRes, label) { action() },
+                LinearLayout.LayoutParams(0, (56 * d).toInt(), 1f).apply { if (idx > 0) marginStart = (6 * d).toInt() })
+        }
+        toolsArea.addView(pickRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (10 * d).toInt() })
+
+        toolsArea.addView(textView(context, "操作录制与调试", 12f, COLOR_TEXT_DIM).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding((2 * d).toInt(), 0, (2 * d).toInt(), (6 * d).toInt())
+        })
+        val recRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        recRow.addView(toolIconButton(context, R.drawable.ic_record_point, "纯坐标录制") {
+            hideTaskPanel()
+            com.forest.android.assistant.core.recording.RecordingSetupOverlay.startPure(context)
+        }, LinearLayout.LayoutParams(0, (56 * d).toInt(), 1f))
+        recRow.addView(toolIconButton(context, R.drawable.ic_record, "录制操作") {
+            hideTaskPanel()
+            com.forest.android.assistant.core.recording.RecordingSetupOverlay.show(context)
+        }, LinearLayout.LayoutParams(0, (56 * d).toInt(), 1f).apply { marginStart = (6 * d).toInt() })
+
+        val consoleIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_tool_log)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val consoleLabel = textView(context, "悬浮日志", 11f, COLOR_TEXT).apply {
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val consoleBtn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = (56 * d).toInt()
+            setPadding((4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt())
+            contentDescription = "开关悬浮日志控制台"
+            isClickable = true
+            isFocusable = true
+            addView(consoleIcon, LinearLayout.LayoutParams((18 * d).toInt(), (18 * d).toInt()))
+            addView(consoleLabel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (4 * d).toInt() })
+            setOnClickListener {
+                if (ConsoleOverlay.isShowing()) ConsoleOverlay.hide() else ConsoleOverlay.show(context)
+                refreshConsoleBtnState()
+            }
+        }
+        refreshConsoleBtnState = {
+            val showing = ConsoleOverlay.isShowing()
+            consoleBtn.background = panelTouchBackground(
+                roundedBackground(
+                    if (showing) COLOR_INVERSE else AppPalette.SURFACE_CONTAINER_LOW,
+                    12 * d, d,
+                    if (showing) COLOR_INVERSE else COLOR_DIVIDER
+                )
+            )
+            consoleIcon.setColorFilter(if (showing) COLOR_ON_PRIMARY else COLOR_PRIMARY)
+            consoleLabel.setTextColor(if (showing) COLOR_ON_PRIMARY else COLOR_TEXT)
+        }
+        refreshConsoleBtnState()
+        recRow.addView(consoleBtn, LinearLayout.LayoutParams(0, (56 * d).toInt(), 1f).apply { marginStart = (6 * d).toInt() })
+        toolsArea.addView(recRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (8 * d).toInt() })
+        toolsArea.addView(textView(context, "临时脚本仅本次有效；取色、截图与带画面录制需要截屏能力。", 11f, COLOR_TEXT_DIM))
+
+        // —— 队列与列表状态同步 ——
+        val cellHolders = LinkedHashMap<String, TaskCellViews>()
+        val launchQueue: (List<String>) -> Unit = { queue ->
+            if (queue.isNotEmpty() && runningTask == null) {
                 Log.i(TAG, "悬浮球面板执行所选任务: ${queue.joinToString(" → ")}")
-                // 启动任务前同步移除面板，避免第一步手势落在尚未退出的悬浮窗上。
                 startingFromPanel = true
                 hideTaskPanel(restoreBall = false, immediate = true)
                 onTasksSelected?.invoke(queue) ?: run {
@@ -1247,8 +1480,26 @@ object FloatyManager {
             }
         }
 
-        // 选中变化后刷新格子高亮、执行顺序和主按钮状态。
-        val refreshSelection = {
+        val refreshHeader = {
+            val inGroupDetail = currentTab == PanelTab.GROUPS && activeGroup != null
+            backButton.visibility = if (inGroupDetail) View.VISIBLE else View.GONE
+            groupTitleView.visibility = if (inGroupDetail) View.VISIBLE else View.GONE
+            groupSelectAllBtn.visibility = if (inGroupDetail && runningTask == null) View.VISIBLE else View.GONE
+            segmentContainer.visibility = if (inGroupDetail) View.GONE else View.VISIBLE
+            groupTitleView.text = activeGroup?.name.orEmpty()
+            val allPicked = activeGroup?.let { g -> g.taskNames.isNotEmpty() && g.taskNames.all { it in selected } } == true
+            groupSelectAllBtn.text = if (allPicked) "清空" else "全选"
+            tabButtons.forEach { (tab, view) ->
+                val active = tab == currentTab
+                view.background = if (active) roundedBackground(COLOR_BG, 9 * d, 0f, 0) else null
+                view.elevation = if (active) d else 0f
+                view.setTextColor(if (active) COLOR_TEXT else COLOR_TEXT_DIM)
+                view.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            }
+        }
+
+        lateinit var refreshSelection: () -> Unit
+        refreshSelection = {
             cellHolders.forEach { (name, views) ->
                 val order = selected.indexOf(name).takeIf { it >= 0 }?.plus(1)
                 applyTaskCellState(
@@ -1259,105 +1510,155 @@ object FloatyManager {
                     idle = runningTask == null
                 )
             }
-            runSelectedButton.visibility = if (runningTask != null || (showingGroups && activeGroup == null)) View.GONE else View.VISIBLE
-            runSelectedButton.isEnabled = selected.isNotEmpty() && runningTask == null
-            // 禁用态使用清晰的灰绿文字，不再让整个按钮半透明而降低可读性。
-            runSelectedButton.alpha = 1f
-            runSelectedButton.setTextColor(if (runSelectedButton.isEnabled) COLOR_ON_PRIMARY else COLOR_TEXT_DIM)
-            runSelectedButton.background = panelTouchBackground(roundedBackground(
-                if (runSelectedButton.isEnabled) COLOR_PRIMARY else AppPalette.SURFACE_CONTAINER, actionRadius, 0f, 0))
-            runSelectedButton.text = when {
-                visibleTasks.isEmpty() -> "暂无可执行的任务"
-                selected.isEmpty() -> "请先选择任务"
-                else -> "执行所选（${selected.size}）"
+            val inTools = currentTab == PanelTab.TOOLS
+            val inGroupList = currentTab == PanelTab.GROUPS && activeGroup == null
+            taskScroll.visibility = if (inTools) View.GONE else View.VISIBLE
+            toolsScroll.visibility = if (inTools) View.VISIBLE else View.GONE
+            footerDivider.visibility = if (inTools) View.GONE else View.VISIBLE
+            footer.visibility = if (inTools) View.GONE else View.VISIBLE
+
+            if (runningTask != null) {
+                queueBarRow.visibility = View.GONE
+                runSelectedButton.visibility = View.GONE
+                runningRow.visibility = View.VISIBLE
+            } else {
+                runningRow.visibility = View.GONE
+                runSelectedButton.visibility = if (inGroupList) View.GONE else View.VISIBLE
+                val showQueue = !inGroupList && selected.isNotEmpty()
+                queueBarRow.visibility = if (showQueue) View.VISIBLE else View.GONE
+                if (showQueue) {
+                    queueChipContainer.removeAllViews()
+                    selected.forEachIndexed { idx, name ->
+                        if (idx > 0) {
+                            queueChipContainer.addView(textView(context, " → ", 11f, AppPalette.OUTLINE))
+                        }
+                        val chip = textView(context, "${idx + 1} $name ×", 11f, COLOR_PRIMARY_TEXT).apply {
+                            background = panelTouchBackground(roundedBackground(COLOR_PRIMARY_CONTAINER, 99 * d, 0f, 0))
+                            setPadding((8 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
+                            isSingleLine = true
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                selected.remove(name)
+                                refreshSelection()
+                            }
+                        }
+                        queueChipContainer.addView(chip)
+                    }
+                }
+                val canRun = selected.isNotEmpty()
+                runSelectedButton.isEnabled = canRun
+                runSelectedButton.setTextColor(if (canRun) COLOR_ON_PRIMARY else COLOR_TEXT_DIM)
+                runSelectedButton.background = panelTouchBackground(
+                    roundedBackground(if (canRun) COLOR_PRIMARY else AppPalette.SURFACE_CONTAINER, actionRadius, 0f, 0)
+                )
+                runSelectedButton.text = when {
+                    visibleTasks.isEmpty() -> "暂无可执行的任务"
+                    !canRun -> "请点选上方任务加入队列"
+                    else -> "▶ 执行所选（${selected.size}）"
+                }
             }
-            selectionCount.text = "已选 ${selected.size} 个任务"
+            refreshHeader()
+            refreshConsoleBtnState()
         }
 
-        val refreshPanelHeader = {
-            titleLabel.text = activeGroup?.name ?: if (showingGroups) "分组面板" else "任务面板"
-            headerLogo.visibility = View.GONE
-            backToTasks.visibility = if (activeGroup == null) View.GONE else View.VISIBLE
-            backToTasks.contentDescription = "返回分组列表"
-            pageSwitch.visibility = if (runningTask == null) View.VISIBLE else View.GONE
-            val destination = if (showingGroups) "任务面板" else "分组面板"
-            pageSwitch.contentDescription = "切换到$destination"
-            // setTooltipText 从 Android 8.0（API 26）开始提供，低版本只保留 contentDescription
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                pageSwitch.tooltipText = "切换到$destination"
-            }
+        runSelectedButton.setOnClickListener { launchQueue(selected.toList()) }
+        queueClearBtn.setOnClickListener {
+            selected.clear()
+            refreshSelection()
+        }
+        groupSelectAllBtn.setOnClickListener {
+            val g = activeGroup ?: return@setOnClickListener
+            val allPicked = g.taskNames.isNotEmpty() && g.taskNames.all { it in selected }
+            selected.clear()
+            if (!allPicked) selected.addAll(g.taskNames)
+            refreshSelection()
         }
 
         fun renderTaskCells() {
             list.removeAllViews()
             cellHolders.clear()
-            if (showingGroups && activeGroup == null) {
+            if (currentTab == PanelTab.GROUPS && activeGroup == null) {
                 if (groups.isEmpty()) {
-                    list.addView(textView(context, "暂无分组\n请在 APP 或 Web 端的分组管理页面创建", 12f, COLOR_TEXT_DIM).apply {
+                    list.addView(textView(context, "暂无分组\n请在工作台「任务分组」或 Web 端创建", 12f, COLOR_TEXT_DIM).apply {
                         gravity = Gravity.CENTER
-                        setPadding((8 * d).toInt(), (18 * d).toInt(), (8 * d).toInt(), (18 * d).toInt())
+                        setPadding((10 * d).toInt(), (28 * d).toInt(), (10 * d).toInt(), (28 * d).toInt())
                     })
                 } else groups.forEach { group ->
                     val row = LinearLayout(context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        minimumHeight = (44 * d).toInt()
-                        setPadding((10 * d).toInt(), (5 * d).toInt(), (6 * d).toInt(), (5 * d).toInt())
-                        background = panelTouchBackground(roundedBackground(COLOR_BG, 6 * d, d, AppPalette.OUTLINE_VARIANT))
+                        minimumHeight = (54 * d).toInt()
+                        setPadding((10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
+                        background = panelTouchBackground(roundedBackground(AppPalette.SURFACE_CONTAINER_LOW, 14 * d, d, COLOR_DIVIDER))
                         isClickable = true
                         isFocusable = true
                         contentDescription = "分组 ${group.name}，点击进入查看任务"
                         setOnClickListener {
                             activeGroup = group
                             visibleTasks = group.taskNames
-                            // 进入分组只清空旧选择，不自动勾选组内任务，由用户按需点选后执行。
                             selected.clear()
                             renderTaskCells()
                         }
                     }
                     row.addView(ImageView(context).apply {
-                        setImageResource(R.drawable.ic_folder); setColorFilter(COLOR_PRIMARY)
-                        background = roundedBackground(COLOR_PRIMARY_CONTAINER, 6*d, 0f, 0)
-                        setPadding((8*d).toInt(), (8*d).toInt(), (8*d).toInt(), (8*d).toInt())
-                    }, LinearLayout.LayoutParams((36*d).toInt(), (36*d).toInt()).apply { marginEnd = (12*d).toInt() })
-                    row.addView(textView(context, group.name, 13f, COLOR_TEXT).apply {
+                        setImageResource(R.drawable.ic_folder)
+                        setColorFilter(COLOR_PRIMARY)
+                        background = roundedBackground(COLOR_PRIMARY_CONTAINER, 10 * d, 0f, 0)
+                        setPadding((8 * d).toInt(), (8 * d).toInt(), (8 * d).toInt(), (8 * d).toInt())
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LinearLayout.LayoutParams((36 * d).toInt(), (36 * d).toInt()).apply { marginEnd = (10 * d).toInt() })
+                    val textCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+                    textCol.addView(textView(context, group.name, 13f, COLOR_TEXT).apply {
                         typeface = Typeface.DEFAULT_BOLD
                         isSingleLine = true
                         ellipsize = TextUtils.TruncateAt.END
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                    row.addView(textView(context, "${group.taskNames.size} 个任务", 10f, COLOR_TEXT_DIM), LinearLayout.LayoutParams(-2, -2).apply { marginEnd = (10*d).toInt() })
-                    row.addView(ImageView(context).apply {
-                        setImageResource(R.drawable.ic_arrow)
-                        setColorFilter(COLOR_TEXT_DIM)
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams((22 * d).toInt(), (22 * d).toInt()))
-                    list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (4 * d).toInt() })
+                    })
+                    textCol.addView(textView(context, "${group.taskNames.size} 个任务", 11f, COLOR_TEXT_DIM).apply {
+                        setPadding(0, (2 * d).toInt(), 0, 0)
+                    })
+                    row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f))
+                    if (runningTask == null && group.taskNames.isNotEmpty()) {
+                        row.addView(textView(context, "执行", 12f, COLOR_ON_PRIMARY).apply {
+                            gravity = Gravity.CENTER
+                            typeface = Typeface.DEFAULT_BOLD
+                            minimumHeight = (30 * d).toInt()
+                            setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
+                            background = panelTouchBackground(roundedBackground(COLOR_PRIMARY, 10 * d, 0f, 0))
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener { launchQueue(group.taskNames) }
+                        }, LinearLayout.LayoutParams(-2, (30 * d).toInt()).apply { marginStart = (8 * d).toInt() })
+                    } else {
+                        row.addView(ImageView(context).apply {
+                            setImageResource(R.drawable.ic_arrow)
+                            setColorFilter(AppPalette.OUTLINE)
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        }, LinearLayout.LayoutParams((16 * d).toInt(), (16 * d).toInt()).apply { marginStart = (6 * d).toInt() })
+                    }
+                    list.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (8 * d).toInt() })
                 }
             } else if (visibleTasks.isEmpty()) {
                 list.addView(LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    setPadding((8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt())
+                    setPadding((12 * d).toInt(), (26 * d).toInt(), (12 * d).toInt(), (26 * d).toInt())
                     addView(ImageView(context).apply {
                         setImageResource(R.drawable.ic_nav_tasks)
                         setColorFilter(COLOR_PRIMARY)
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams((28 * d).toInt(), (28 * d).toInt()))
-                    addView(menuText(context, if (activeGroup == null) "暂无任务" else "分组暂无任务") { }.apply {
-                        gravity = Gravity.CENTER
+                    }, LinearLayout.LayoutParams((30 * d).toInt(), (30 * d).toInt()))
+                    addView(textView(context, if (activeGroup == null) "暂无任务" else "分组暂无任务", 13f, COLOR_TEXT).apply {
                         typeface = Typeface.DEFAULT_BOLD
-                        textSize = 12f
-                        setTextColor(COLOR_TEXT)
-                        isClickable = false
+                        gravity = Gravity.CENTER
                         setPadding(0, (8 * d).toInt(), 0, (4 * d).toInt())
                     })
-                    addView(textView(context, if (activeGroup == null) "在应用中创建或导入任务后即可运行" else "请在 APP 或 Web 端为该分组添加任务", 10f, COLOR_TEXT_DIM).apply {
+                    addView(textView(context, if (activeGroup == null) "在工作台创建或导入任务后即可运行" else "请在工作台或 Web 端为该分组添加任务", 11f, COLOR_TEXT_DIM).apply {
                         gravity = Gravity.CENTER
                     })
                 })
             } else {
-                val columnGap = (6 * d).toInt()
-                // 任务面板与分组详情统一双列排布：每行两个任务，列表更长时纵向滚动。
+                val columnGap = (8 * d).toInt()
                 val columns = 2
                 visibleTasks.chunked(columns).forEachIndexed { rowIndex, names ->
                     val row = LinearLayout(context).apply {
@@ -1370,354 +1671,67 @@ object FloatyManager {
                             name = name,
                             onToggle = {
                                 if (runningTask == null) {
-                                    // 选中列表保持点选先后；分组内的任务排列仅用于展示，不重排执行队列。
                                     if (!selected.remove(name)) selected.add(name)
                                     refreshSelection()
                                 }
                             }
                         )
-                        // 长按立即运行也要先完成面板移除。
-                        // 该快捷执行入口已移除，任务行只负责加入或移出待执行队列。
                         cellHolders[name] = views
                         row.addView(views.root, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
                             if (columnIndex > 0) marginStart = columnGap
                         })
                     }
-                    // 末行只有一个任务时补一个等宽占位，避免单个任务被拉伸占满整行。
-                    // 占位高度必须与任务格一样用 MATCH_PARENT：固定高度会让 LinearLayout
-                    // 认定该行不是全部 MATCH_PARENT，最终把行高收成占位高度，单项任务被压成 1px。
                     if (names.size < columns) {
                         row.addView(Space(context), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
                             marginStart = columnGap
                         })
                     }
-                    list.addView(row, LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { if (rowIndex > 0) topMargin = (4 * d).toInt() })
-                }
-            }
-            refreshPanelHeader()
-            refreshSelection()
-            resetTaskScroll()
-        }
-
-        fun switchListPage() {
-            showingGroups = !showingGroups
-            activeGroup = null
-            visibleTasks = if (showingGroups) emptyList() else tasks
-            selected.clear()
-            prefs(context).edit().putBoolean(KEY_PANEL_GROUPS, showingGroups).apply()
-            renderTaskCells()
-        }
-        pageSwitch.setOnClickListener { switchListPage() }
-        renderTaskCells()
-
-        // 快捷工具与执行按钮各占一行，滚动任务列表时始终可见。
-        val footer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(contentInset, (4 * d).toInt(), contentInset, (5 * d).toInt())
-        }
-        footer.addView(
-            runSelectedButton,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        // —— 底部：工具图标区（两行三列，保留足够的触摸区域）；从单独入口进入 ——
-        val toolsArea = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        // —— 临时脚本：在悬浮面板内完成定点与循环点击，不写入任务列表、不生成脚本文件 ——
-        val tempScriptCard = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding((10 * d).toInt(), (10 * d).toInt(), (9 * d).toInt(), (10 * d).toInt())
-            background = panelTouchBackground(
-                roundedBackground(AppPalette.PRIMARY_CONTAINER, 14 * d, d, 0xFFC9DBEC.toInt())
-            )
-            isClickable = true
-            isFocusable = true
-            contentDescription = "打开临时脚本"
-            setOnClickListener {
-                // showCreate 内部负责收起面板/悬浮球；校验失败时保持当前面板不变
-                TempScriptOverlay.showCreate(context)
-            }
-        }
-        tempScriptCard.addView(ImageView(context).apply {
-            setImageResource(R.drawable.ic_temp_script)
-            setColorFilter(AppPalette.ON_PRIMARY)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = roundedBackground(AppPalette.PRIMARY, 11 * d, 0f, 0)
-            val pad = (8 * d).toInt()
-            setPadding(pad, pad, pad, pad)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams((38 * d).toInt(), (38 * d).toInt()).apply {
-            marginEnd = (9 * d).toInt()
-        })
-        val tempScriptCopy = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val tempTitleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        tempTitleRow.addView(textView(context, "临时脚本", 13f, COLOR_TEXT).apply {
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        tempTitleRow.addView(textView(context, "新", 8.5f, AppPalette.ON_SAND_CONTAINER).apply {
-            typeface = Typeface.DEFAULT_BOLD
-            background = roundedBackground(AppPalette.SAND_CONTAINER, 5 * d, 0f, 0)
-            setPadding((5 * d).toInt(), (1 * d).toInt(), (5 * d).toInt(), (1 * d).toInt())
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = (5 * d).toInt() })
-        tempScriptCopy.addView(tempTitleRow)
-        tempScriptCopy.addView(textView(context, "在屏幕上点选坐标，按 1、2、3… 循环执行", 10f, COLOR_TEXT_DIM).apply {
-            setPadding(0, (2 * d).toInt(), 0, 0)
-            isSingleLine = true
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        tempScriptCard.addView(tempScriptCopy, LinearLayout.LayoutParams(
-            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-        ))
-        tempScriptCard.addView(ImageView(context).apply {
-            setImageResource(R.drawable.ic_arrow)
-            setColorFilter(COLOR_PRIMARY)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams((15 * d).toInt(), (15 * d).toInt()).apply {
-            marginStart = (4 * d).toInt()
-        })
-        toolsArea.addView(tempScriptCard, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            setMargins((12 * d).toInt(), (8 * d).toInt(), (12 * d).toInt(), (2 * d).toInt())
-        })
-        toolsArea.addView(textView(context, "选择工具", 12f, COLOR_TEXT_DIM).apply {
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding((12 * d).toInt(), (8 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
-        })
-        val tools = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            // 左右内边距 12dp 对称，按钮间距由每行统一分配。
-            setPadding((12 * d).toInt(), 0, (12 * d).toInt(), (12 * d).toInt())
-        }
-        val toolButtons = listOf(
-            // 四个拾取工具都由 PickerOverlay 统一收起面板/隐藏悬浮球，并在结束后恢复
-            toolIconButton(context, com.forest.android.assistant.R.drawable.ic_tool_point, "取坐标") {
-                PickerOverlay.show(context, PickerOverlay.Mode.POINT)
-            },
-            toolIconButton(context, com.forest.android.assistant.R.drawable.ic_tool_color, "取色") {
-                PickerOverlay.show(context, PickerOverlay.Mode.COLOR)
-            },
-            toolIconButton(context, com.forest.android.assistant.R.drawable.ic_tool_region, "选择范围") {
-                PickerOverlay.show(context, PickerOverlay.Mode.REGION)
-            },
-            toolIconButton(context, com.forest.android.assistant.R.drawable.ic_tool_shot, "截图") {
-                PickerOverlay.show(context, PickerOverlay.Mode.SCREENSHOT)
-            },
-            // 纯坐标录制：一键开始，不截图也不需要截屏授权
-            toolIconButton(context, com.forest.android.assistant.R.drawable.ic_record_point, "纯坐标录制") {
-                hideTaskPanel()
-                com.forest.android.assistant.core.recording.RecordingSetupOverlay.startPure(context)
-            },
-            toolIconButton(context, com.forest.android.assistant.R.drawable.ic_record, "录制操作") {
-                hideTaskPanel()
-                com.forest.android.assistant.core.recording.RecordingSetupOverlay.show(context)
-            }
-        )
-        toolButtons.chunked(3).forEachIndexed { index, buttons ->
-            tools.addView(LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                if (index > 0) setPadding(0, (6 * d).toInt(), 0, 0)
-                buttons.forEachIndexed { buttonIndex, button ->
-                    addView(button, LinearLayout.LayoutParams(0, (48 * d).toInt(), 1f).apply {
-                        marginEnd = if (buttonIndex < buttons.lastIndex) (6 * d).toInt() else 0
+                    list.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                        if (rowIndex > 0) topMargin = (8 * d).toInt()
                     })
                 }
-            })
-        }
-        toolsArea.addView(tools)
-        // 日志作为第七个入口单独放在运行调试分区。
-        // 当前工具页按要求移除运行调试分区和悬浮日志入口。
-        toolsArea.addView(textView(context, "临时脚本仅本次有效，退出后不保存；取色、截图和带画面的录制需要截屏能力。", 10f, COLOR_TEXT_DIM).apply {
-            setPadding(contentInset, (4*d).toInt(), contentInset, (10*d).toInt())
-        })
-
-        val toolsEntry = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = (28 * d).toInt()
-            val inset = (8 * d).toInt()
-            setPadding(inset, (2 * d).toInt(), inset, (2 * d).toInt())
-            background = panelTouchBackground(roundedBackground(AppPalette.SURFACE_CONTAINER_LOW, 10 * d, d, AppPalette.OUTLINE_VARIANT))
-            contentDescription = "打开快捷工具"
-            isClickable = true
-            isFocusable = true
-            addView(ImageView(context).apply {
-                setImageResource(R.drawable.ic_tool_point)
-                setColorFilter(COLOR_PRIMARY_TEXT)
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-                background = roundedBackground(COLOR_PRIMARY_CONTAINER, 8 * d, 0f, 0)
-                val iconInset = (5 * d).toInt()
-                setPadding(iconInset, iconInset, iconInset, iconInset)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams((26 * d).toInt(), (26 * d).toInt()).apply { marginEnd = inset })
-            addView(textView(context, "快捷工具", 13f, COLOR_TEXT).apply {
-                typeface = Typeface.DEFAULT_BOLD
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(ImageView(context).apply {
-                setImageResource(R.drawable.ic_arrow)
-                setColorFilter(COLOR_TEXT_DIM)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams((14 * d).toInt(), (14 * d).toInt()))
-        }
-        toolsEntry.getChildAt(0).visibility = View.GONE
-        toolsEntry.getChildAt(2).visibility = View.GONE
-        (toolsEntry.getChildAt(1) as TextView).apply { textSize = 11f; setTextColor(COLOR_PRIMARY) }
-        toolsEntry.addView(selectionCount)
-        toolsEntry.background = null
-
-        // 运行中：提供暂停/继续与停止入口（与胶囊上的控制键等价）
-        if (runningTask != null) {
-            runSelectedButton.visibility = View.GONE
-            val stopRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
             }
-            stopRow.addView(
-                textView(
-                    context,
-                    if (runningPaused) "▶ 继续运行" else "⏸ 暂停任务",
-                    14f,
-                    if (runningPaused) COLOR_ON_PRIMARY else COLOR_PRIMARY_TEXT
-                ).apply {
-                    background = panelTouchBackground(
-                        roundedBackground(if (runningPaused) COLOR_PRIMARY else COLOR_PRIMARY_CONTAINER, actionRadius, 0f, 0)
-                    )
-                    gravity = Gravity.CENTER
-                    typeface = Typeface.DEFAULT_BOLD
-                    minimumHeight = actionHeight
-                    setPadding(0, (3 * d).toInt(), 0, (3 * d).toInt())
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        Log.i(TAG, "面板暂停/继续按钮点击")
-                        hideTaskPanel()
-                        onPauseToggleClicked?.invoke()
-                    }
-                },
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = (6 * d).toInt()
-                }
-            )
-            stopRow.addView(
-                textView(context, "■ 停止任务", 14f, COLOR_ON_PRIMARY).apply {
-                    background = panelTouchBackground(roundedBackground(COLOR_STOP, actionRadius, 0f, 0))
-                    gravity = Gravity.CENTER
-                    typeface = Typeface.DEFAULT_BOLD
-                    minimumHeight = actionHeight
-                    setPadding(0, (3 * d).toInt(), 0, (3 * d).toInt())
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        Log.i(TAG, "面板停止按钮点击")
-                        hideTaskPanel()
-                        onStopClicked?.invoke()
-                    }
-                },
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            )
-            footer.addView(stopRow, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
+            refreshSelection()
+            taskScroll.scrollTo(0, 0)
         }
-        footer.addView(toolsEntry, 0, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            bottomMargin = (4 * d).toInt()
-        })
-        val footerDivider = divider(context)
-        // 按切换栏的实际边距计算剩余高度，保证压缩后底部按钮始终可见。
-        // 标题栏接管切换入口后，列表填满固定窗口的剩余高度，任务不足时保留空白。
-        val taskScroll = ScrollView(context).apply {
-            addView(list)
-            isFillViewport = true
-            isVerticalScrollBarEnabled = true
-            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-        }
-        panel.addView(taskScroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-        ))
-        resetTaskScroll = { taskScroll.scrollTo(0, 0) }
-        // 工具页复用同一个固定窗口；内容过高时只滚动工具内容。
-        val toolsScroll = ScrollView(context).apply {
-            addView(toolsArea)
-            isFillViewport = true
-            isVerticalScrollBarEnabled = true
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            visibility = View.GONE
-        }
-        panel.addView(toolsScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        // —— 底部：固定执行入口；悬浮窗总开关统一放在 App「设置」页 ——
-        panel.addView(footerDivider)
-        panel.addView(
-            footer,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        // 两个页面在同一个窗口内切换，保留任务选择和列表滚动位置。
-        toolsEntry.setOnClickListener {
-            backToTasks.contentDescription = "返回${titleLabel.text}"
-            pageSwitch.visibility = View.GONE
-            taskScroll.visibility = View.GONE
-            footerDivider.visibility = View.GONE
-            footer.visibility = View.GONE
-            toolsScroll.visibility = View.VISIBLE
-            headerLogo.visibility = View.GONE
-            backToTasks.visibility = View.VISIBLE
-            titleLabel.text = "快捷工具"
-        }
-        backToTasks.setOnClickListener {
-            if (toolsScroll.visibility == View.VISIBLE) {
-                toolsScroll.visibility = View.GONE
-                taskScroll.visibility = View.VISIBLE
-                footerDivider.visibility = View.VISIBLE
-                footer.visibility = View.VISIBLE
-                refreshPanelHeader()
-                refreshSelection()
-            } else {
+        tabButtons.forEach { (tab, view) ->
+            view.setOnClickListener {
+                currentTab = tab
                 activeGroup = null
-                visibleTasks = emptyList()
-                selected.clear()
-                renderTaskCells()
+                when (tab) {
+                    PanelTab.TASKS -> {
+                        visibleTasks = tasks
+                        prefs(context).edit().putBoolean(KEY_PANEL_GROUPS, false).apply()
+                        renderTaskCells()
+                    }
+                    PanelTab.GROUPS -> {
+                        visibleTasks = emptyList()
+                        prefs(context).edit().putBoolean(KEY_PANEL_GROUPS, true).apply()
+                        renderTaskCells()
+                    }
+                    PanelTab.TOOLS -> refreshSelection()
+                }
             }
         }
+        backButton.setOnClickListener {
+            activeGroup = null
+            visibleTasks = emptyList()
+            selected.clear()
+            renderTaskCells()
+        }
 
-        // —— 定位：Gravity.CENTER 系统级居中 ——
-        // 手工算坐标依赖 displayMetrics/WindowMetrics，实测 MuMu 上两者都虚报
-        // （displayMetrics 高 2064 vs 实际 1920，最大窗口度量 1030x2064 vs 实际 1080x1920），
-        // 会导致「看起来不居中」；交由系统按真实显示帧居中最稳，也不再需要布局监听校正。
-        // 注意：CENTER 重力下 params.x/y 是「相对屏幕中心的偏移量」，头部拖动直接累加偏移。
+        renderTaskCells()
+
         val params = overlayParams(Gravity.CENTER, x = 0, y = 0)
         params.width = panelW
         params.height = panelHeight
-        // 半隐藏悬浮球需要 NO_LIMITS，面板则必须受屏幕边界约束。
         params.flags = params.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS.inv()
         try {
             wm.addView(panel, params)
             panelView = panel
             windowManager = wm
-            // 面板展开期间隐藏悬浮球（避免遮挡居中的面板，收起面板时自动恢复）
             hideCapsuleForPanel()
-            // 取消临时脚本设置后直接切到快捷工具页；callOnClick 不依赖窗口已挂载
-            if (openTools) toolsEntry.callOnClick()
-            // —— 头部拖动：按住标题栏可整体移动面板（✕ 按钮点击不受影响，列表滚动也不冲突） ——
             var hdDownX = 0f
             var hdDownY = 0f
             var hdStartX = 0
@@ -1750,8 +1764,6 @@ object FloatyManager {
                     }
                     MotionEvent.ACTION_UP -> {
                         if (hdMoved) {
-                            // 拖动结束：限制「相对中心」的偏移量，保证标题栏不被拖出屏幕（否则面板收不回、球也隐藏着）
-                            // realScreenSize 在个别 ROM 上有偏差，这里只做宽松钳位，不影响居中本身
                             val real = realScreenSize(context)
                             val pw = panel.width.takeIf { it > 0 } ?: panelW
                             val ph = panel.height.takeIf { it > 0 } ?: 0
@@ -1789,120 +1801,83 @@ object FloatyManager {
         }
     }
 
-    /** 任务格子的子视图集合（多选：勾选序号徽标 + 名称 + 运行中标记） */
     private class TaskCellViews(
         val root: LinearLayout,
         val badge: TextView,
         val label: TextView,
-        val runningTag: TextView,
         val description: TextView,
         val originalDescription: String
     )
 
-    /**
-     * 每个任务格包含勾选序号、任务名、一行说明和运行中标记。
-     * 点选 = 加入/移出执行队列（序号 = 执行顺序），长按 = 立即单独运行。
-     * 当前已移除长按执行，仅保留点选切换队列成员。
-     * 双列排布后格子只有半个面板宽：首行放图标、名称和序号，第二行放说明，
-     * 名称与说明都单行显示，超长时在末尾省略。
-     */
     private fun buildTaskCell(
         context: Context,
         name: String,
         onToggle: () -> Unit
     ): TaskCellViews {
         val d = context.resources.displayMetrics.density
+        val isVisual = runCatching { FlowCompiler.isVisual(context, name) }.getOrDefault(false)
         val cell = LinearLayout(context).apply {
-            // 纵向紧凑卡片：半宽下把名称放到独立一行，避免图标与序号挤压长任务名。
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = (52 * d).toInt()
-            setPadding((8 * d).toInt(), (6 * d).toInt(), (8 * d).toInt(), (7 * d).toInt())
+            minimumHeight = (62 * d).toInt()
+            setPadding((10 * d).toInt(), (9 * d).toInt(), (10 * d).toInt(), (9 * d).toInt())
             isClickable = true
             isFocusable = true
             setOnClickListener { onToggle() }
-            // 长按：快捷运行单个任务（不必先勾选再点主按钮）
-            // 长按启动已取消，避免滚动列表时误执行任务。
             isLongClickable = false
         }
-        // 勾选徽标：未选为空圈，选中后显示队列序号
-        // 空圈已取消；仅已选任务显示序号，整行高亮承载选择状态。
+        val icon = ImageView(context).apply {
+            setImageResource(
+                when {
+                    isVisual -> R.drawable.ic_flow
+                    name.contains("签到") -> R.drawable.ic_sun
+                    name.contains("阅读") -> R.drawable.ic_book
+                    else -> R.drawable.ic_code
+                }
+            )
+            setColorFilter(if (isVisual) COLOR_PRIMARY else AppPalette.BLUE)
+            setPadding((5 * d).toInt(), (5 * d).toInt(), (5 * d).toInt(), (5 * d).toInt())
+            background = roundedBackground(COLOR_BG, 8 * d, 0f, 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val badge = textView(context, "", 11f, COLOR_ON_PRIMARY).apply {
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false
             isSingleLine = true
-            // 自动缩放从 Android 8.0（API 26）开始提供，低版本沿用 textView 的默认字号
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, TypedValue.COMPLEX_UNIT_SP)
+                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
             }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val icon = ImageView(context).apply {
-            setImageResource(when { name.contains("签到") -> R.drawable.ic_sun; name.contains("阅读") -> R.drawable.ic_book; else -> R.drawable.ic_code })
-            setColorFilter(COLOR_TEXT_DIM)
-            // 双列格子图标缩小到 26dp，给任务名留出更多宽度
-            setPadding((6*d).toInt(), (6*d).toInt(), (6*d).toInt(), (6*d).toInt())
-            background = roundedBackground(COLOR_PRIMARY_CONTAINER, 6*d, 0f, 0)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        val topRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val label = textView(context, name, 13f, COLOR_TEXT).apply {
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        topRow.addView(icon, LinearLayout.LayoutParams((26 * d).toInt(), (26 * d).toInt()))
+        topRow.addView(Space(context), LinearLayout.LayoutParams(0, 1, 1f))
+        topRow.addView(badge, LinearLayout.LayoutParams((20 * d).toInt(), (20 * d).toInt()))
+
+        val label = textView(context, name, 12.5f, COLOR_TEXT).apply {
+            typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val runningTag = textView(context, "运行中", 10f, COLOR_RUNNING).apply {
-            background = roundedBackground(COLOR_PRIMARY_CONTAINER, 7 * d, 0f, 0)
-            setPadding((6 * d).toInt(), (2 * d).toInt(), (6 * d).toInt(), (2 * d).toInt())
-            visibility = View.GONE
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        val baseDescription = TaskManager.readConfig(context, name).desc.ifBlank { "脚本任务" }
-        val description = textView(context, baseDescription, 10f, COLOR_TEXT_DIM).apply {
+        val baseDescription = TaskManager.readConfig(context, name).desc
+            .ifBlank { if (isVisual) "流程任务" else "脚本任务" }
+        val description = textView(context, baseDescription, 11f, COLOR_TEXT_DIM).apply {
             includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        // 首行：图标 + 任务名 + 勾选序号，名称占满剩余宽度。
-        val titleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        titleRow.addView(icon, LinearLayout.LayoutParams((26*d).toInt(), (26*d).toInt()))
-        titleRow.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = (6 * d).toInt()
-        })
-        titleRow.addView(badge, LinearLayout.LayoutParams((18*d).toInt(), (18*d).toInt()).apply {
-            marginStart = (6 * d).toInt()
-        })
-        cell.addView(titleRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        // 说明与运行中标记同一行，标记显隐不改变格子高度，双列时两侧卡片等高。
-        val detailRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = (16 * d).toInt()
-        }
-        detailRow.addView(description, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        detailRow.addView(runningTag, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = (4 * d).toInt() })
-        cell.addView(detailRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = (3 * d).toInt() })
-        return TaskCellViews(cell, badge, label, runningTag, description, baseDescription)
+        cell.addView(topRow, LinearLayout.LayoutParams(-1, -2))
+        cell.addView(label, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (6 * d).toInt() })
+        cell.addView(description, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (2 * d).toInt() })
+        return TaskCellViews(cell, badge, label, description, baseDescription)
     }
 
-    /**
-     * 刷新任务格子的多选/运行态：
-     * - [order] 非 null = 已选中，显示队列序号；（选中描边高亮）
-     * - [running] 当前任务运行中（深蓝色高亮 + 「运行中」标记）；
-     * - [idle] 空闲才可点选，运行中其他任务置灰。
-     */
     private fun applyTaskCellState(
         context: Context,
         views: TaskCellViews,
@@ -1912,16 +1887,22 @@ object FloatyManager {
     ) {
         val d = context.resources.displayMetrics.density
         val highlighted = order != null || running
-        views.root.background = panelTouchBackground(roundedBackground(
-            if (highlighted) COLOR_PRIMARY_CONTAINER else COLOR_BG, 6*d, d,
-            if (highlighted) COLOR_PRIMARY else COLOR_DIVIDER))
+        views.root.background = panelTouchBackground(
+            roundedBackground(
+                if (highlighted) COLOR_PRIMARY_CONTAINER else AppPalette.SURFACE_CONTAINER_LOW,
+                14 * d,
+                if (highlighted) 1.5f * d else d,
+                if (highlighted) COLOR_PRIMARY else COLOR_DIVIDER
+            )
+        )
         views.badge.text = order?.toString() ?: if (running) "▶" else ""
-        views.badge.visibility = if (highlighted) View.VISIBLE else View.GONE
-        views.description.text = views.originalDescription
+        views.badge.visibility = if (highlighted) View.VISIBLE else View.INVISIBLE
+        views.description.text = if (running) "正在运行" else views.originalDescription
+        views.description.setTextColor(if (running) AppPalette.SUCCESS else COLOR_TEXT_DIM)
         views.badge.setTextColor(if (running) COLOR_RUNNING else COLOR_ON_PRIMARY)
         views.badge.background = when {
-            running -> roundedBackground(COLOR_PRIMARY_CONTAINER, 8 * d, 0f, 0)
-            order != null -> roundedBackground(COLOR_PRIMARY, 8 * d, 0f, 0)
+            running -> roundedBackground(COLOR_BG, 10 * d, 0f, 0)
+            order != null -> roundedBackground(COLOR_PRIMARY, 10 * d, 0f, 0)
             else -> null
         }
         views.label.setTextColor(when {
@@ -1929,7 +1910,6 @@ object FloatyManager {
             order != null -> COLOR_PRIMARY_TEXT
             else -> COLOR_TEXT
         })
-        views.runningTag.visibility = if (running) View.VISIBLE else View.GONE
         views.root.isSelected = order != null
         views.root.isEnabled = idle
         views.root.alpha = if (idle || running) 1f else 0.45f
@@ -1941,14 +1921,14 @@ object FloatyManager {
         }
     }
 
-    /** 紧凑工具按钮：图标配文字标签，同时保留无障碍描述。 */
+    /** 紧凑圆角工具按钮：图标配文字标签，同时保留无障碍描述。 */
     private fun toolIconButton(context: Context, iconRes: Int, desc: String, onClick: () -> Unit): View {
         val d = context.resources.displayMetrics.density
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            minimumHeight = (48 * d).toInt()
-            background = panelTouchBackground(roundedBackground(COLOR_BG, 6 * d, d, AppPalette.OUTLINE_VARIANT))
+            minimumHeight = (56 * d).toInt()
+            background = panelTouchBackground(roundedBackground(AppPalette.SURFACE_CONTAINER_LOW, 12 * d, d, COLOR_DIVIDER))
             setPadding((4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt())
             contentDescription = desc
             isClickable = true
@@ -1960,15 +1940,13 @@ object FloatyManager {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams((18 * d).toInt(), (18 * d).toInt()))
-            addView(textView(context, desc, 10f, COLOR_TEXT).apply {
+            addView(textView(context, desc, 11f, COLOR_TEXT).apply {
                 gravity = Gravity.CENTER
                 includeFontPadding = false
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (3 * d).toInt() })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (4 * d).toInt() })
         }
     }
 

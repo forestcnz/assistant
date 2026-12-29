@@ -1,19 +1,15 @@
 package com.forest.android.assistant.ui
 
-import com.forest.android.assistant.ui.AppToast as Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -25,13 +21,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -39,7 +35,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.forest.android.assistant.R
 import com.forest.android.assistant.core.task.TaskGroup
 import com.forest.android.assistant.core.task.TaskGroups
+import com.forest.android.assistant.core.task.TaskLoop
 import com.forest.android.assistant.core.task.TaskManager
+import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
+import com.forest.android.assistant.ui.AppToast as Toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -49,8 +48,14 @@ import kotlinx.coroutines.withContext
 
 /** APP、Web 和悬浮窗共用 TaskGroups；每次修改携带 revision，避免覆盖其他端的新数据。 */
 @Composable
-fun TaskGroupsPage(lifecycle: Lifecycle, modifier: Modifier = Modifier, onSwitchToTasks: () -> Unit,
-    createSignal: Int = 0, onOpenTask: (String) -> Unit = {}) {
+fun TaskGroupsPage(
+    lifecycle: Lifecycle,
+    modifier: Modifier = Modifier,
+    onSwitchToTasks: () -> Unit,
+    createSignal: Int = 0,
+    onOpenTask: (String) -> Unit = {},
+    headerCard: @Composable () -> Unit = { TaskWorkspaceHero() }
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var groups by remember { mutableStateOf(emptyList<TaskGroup>()) }
@@ -94,7 +99,6 @@ fun TaskGroupsPage(lifecycle: Lifecycle, modifier: Modifier = Modifier, onSwitch
                 if (failure is CancellationException) throw failure
                 error = failure.message ?: "分组操作失败"
                 Toast.makeText(context, error, Toast.LENGTH_LONG).show()
-                // 保留错误说明，刷新后让用户基于最新版本重试。
                 val messageText = error
                 runCatching { refresh() }
                 error = messageText
@@ -128,102 +132,172 @@ fun TaskGroupsPage(lifecycle: Lifecycle, modifier: Modifier = Modifier, onSwitch
     }
     val selected = groups.find { it.id == selectedId }
     BackHandler(selected != null && !busy) { selectedId = null }
-    val heading: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (selected == null) {
-                SegmentedTabs(listOf("全部任务 ${taskNames.size}", "任务分组"), 1, Modifier.weight(1f)) {
-                    if (it == 0) onSwitchToTasks()
-                }
-            } else {
-                AppBackButton(enabled = !busy, onClick = { selectedId = null }, description = "返回分组列表")
-                Column(Modifier.weight(1f).padding(start = 11.dp)) {
-                    Text(selected.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("长按任务图标排序 · 左滑移出任务", fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(enabled = !busy, onClick = { membersTarget = selected }) { AppIcon(R.drawable.ic_add, "添加任务") }
-                IconButton(enabled = !busy, onClick = { actionsExpanded = true }) { AppIcon(R.drawable.ic_more, "分组操作") }
-            }
-        }
-    }
+
     Column(modifier.fillMaxWidth()) {
         if (selected == null) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp),
-                contentPadding = PaddingValues(start = 18.dp, top = 10.dp, end = 18.dp, bottom = 18.dp)) {
-                // 与全部任务页共用主视觉，分组切换后仍显示首页卡片。
-                item { Box(Modifier.padding(bottom = 16.dp)) { TaskWorkspaceHero() } }
-                item { heading() }
-                error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(bottom = 8.dp)) } }
-                if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                if (!loaded && error == null) item { Text("正在读取分组…") }
-                if (loaded && groups.isEmpty()) item {
-                    EmptyState("还没有分组", "创建分组后，可添加任务并调整执行顺序。",
-                        R.drawable.ic_nav_tasks, "新建分组") { nameTarget = null; nameDialog = true }
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 92.dp)
+            ) {
+                item(key = "__hero__") { headerCard() }
+                item(key = "__tabs__") {
+                    SegmentedTabs(
+                        options = listOf("全部任务 ${taskNames.size}", "任务分组"),
+                        selectedIndex = 1,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { if (it == 0) onSwitchToTasks() }
                 }
-                itemsIndexed(groups, key = { _, group -> group.id }) { index, group ->
-                    // 分组以独立卡片展示，显示成员数量与执行顺序预览。
-                    Surface(Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(19.dp))
-                        .clickable(enabled = !busy) { selectedId = group.id },
-                        color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(19.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                        // 名称、说明和任务数量共用首行区域，成员预览缩小后将卡片高度压缩约一半。
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                error?.let { message ->
+                    item(key = "__error__") {
+                        InfoNotice(message, error = true)
+                    }
+                }
+                if (busy) item(key = "__busy__") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (!loaded && error == null) {
+                    item(key = "__loading__") {
+                        Text("正在读取分组…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (loaded && groups.isEmpty()) {
+                    item(key = "__empty__") {
+                        EmptyState(
+                            "还没有分组",
+                            "创建分组后，可添加任务并调整执行顺序。",
+                            R.drawable.ic_folder,
+                            "新建分组"
+                        ) { nameTarget = null; nameDialog = true }
+                    }
+                }
+                itemsIndexed(groups, key = { _, group -> group.id }) { _, group ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = !busy) { selectedId = group.id },
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 1.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconTile(R.drawable.ic_folder, blue = true)
-                                Column(Modifier.weight(1f).padding(start = 10.dp, end = 8.dp)) {
-                                    Text(group.name, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(if (group.taskNames.isEmpty()) "添加任务后按顺序执行"
-                                        else "按顺序执行 · 长按任务图标调整顺序",
-                                        fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                IconTile(R.drawable.ic_folder)
+                                Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
+                                    Text(
+                                        group.name,
+                                        fontSize = 15.sp,
+                                        lineHeight = 20.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${group.taskNames.size} 个任务 · 与 Web 及悬浮窗同步",
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Text("${group.taskNames.size} 个任务", fontSize = 10.sp, lineHeight = 14.sp,
-                                    color = Color(AppPalette.ON_SURFACE_VARIANT))
-                                AppIcon(R.drawable.ic_arrow, modifier = Modifier.padding(start = 6.dp).size(14.dp))
+                                CompositionLocalProvider(LocalContentColor provides Color(AppPalette.OUTLINE)) {
+                                    AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(16.dp))
+                                }
                             }
-                            // 叠放的成员图标预览与保存的组内顺序一致。
-                            if (group.taskNames.isNotEmpty()) Row(Modifier.padding(start = 49.dp, top = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy((-5).dp)) {
-                                group.taskNames.take(3).forEach {
-                                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surface,
-                                        border = androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.surface)) {
-                                        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { AppIcon(R.drawable.ic_code, modifier = Modifier.size(14.dp)) }
+                            if (group.taskNames.isEmpty()) {
+                                Text(
+                                    "暂无成员，点击进入添加任务",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    group.taskNames.take(3).forEach { member ->
+                                        Text(
+                                            member,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            color = Color(AppPalette.ON_SURFACE_VARIANT),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .widthIn(max = 104.dp)
+                                                .background(Color(AppPalette.SURFACE_CONTAINER), RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    if (group.taskNames.size > 3) {
+                                        Text(
+                                            "+${group.taskNames.size - 3}",
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(AppPalette.PRIMARY),
+                                            modifier = Modifier
+                                                .background(Color(AppPalette.PRIMARY_CONTAINER), RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
-                if (groups.isNotEmpty()) item {
-                    // 分组说明改为普通小字，不再占用浅色提示块。
-                    Text("同一任务可以加入多个分组。分组顺序会同步到 Web 和悬浮任务面板。",
-                        Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
-                        fontSize = 10.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (groups.isNotEmpty()) {
+                    item(key = "__hint__") {
+                        Text(
+                            "同一任务可加入多个分组，成员与顺序实时同步到 Web 和悬浮窗。",
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         } else {
-            // 系统授权必须由 Activity 打开，Compose 提供的是通用 Context。
-            // 分组详情已移除悬浮执行入口，执行与授权统一从悬浮面板及权限页进入。
-            DetailPage("分组详情", "任务空间 / 分组", { if (!busy) selectedId = null }, scrollable = false,
+            DetailPage(
+                title = "分组详情",
+                subtitle = "${selected.name} · ${selected.taskNames.size} 个任务",
+                onBack = { if (!busy) selectedId = null },
+                scrollable = false,
                 actions = {
-                    IconButton(enabled = !busy, onClick = { membersTarget = selected }) { AppIcon(R.drawable.ic_add, "添加任务") }
-                    IconButton(enabled = !busy, onClick = { actionsExpanded = true }) { AppIcon(R.drawable.ic_more, "分组操作") }
-                }) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconTile(R.drawable.ic_folder)
-                    Column(Modifier.padding(start = 15.dp)) {
-                        Text(selected.name, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${selected.taskNames.size} 个任务 · 按列表顺序执行", fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 7.dp))
+                    IconButton(enabled = !busy, onClick = { membersTarget = selected }) {
+                        AppIcon(R.drawable.ic_add, "添加任务")
+                    }
+                    IconButton(enabled = !busy, onClick = { actionsExpanded = true }) {
+                        AppIcon(R.drawable.ic_more, "分组操作")
                     }
                 }
-                // 与任务列表底部一致，改用普通小字说明拖动和左滑操作。
-                Text("长按任务图标排序 · 左滑移出任务", Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
-                    fontSize = 10.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(bottom = 8.dp)) }
+            ) {
+                SectionCard {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconTile(R.drawable.ic_folder)
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(selected.name, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "${selected.taskNames.size} 个任务 · 长按图标排序 · 左滑移出",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
+                }
+                error?.let { InfoNotice(it, error = true) }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                GroupMembersList(selected, busy, Modifier.weight(1f), onAdd = { if (!busy) membersTarget = selected }, onOpenTask = onOpenTask) { original, members ->
+                GroupMembersList(
+                    group = selected,
+                    busy = busy,
+                    modifier = Modifier.weight(1f),
+                    onAdd = { if (!busy) membersTarget = selected },
+                    onOpenTask = onOpenTask
+                ) { original, members ->
                     mutate("分组已保存") {
                         TaskGroups.update(context, original.id, original.revision, original.name, members).id
                     }
@@ -231,7 +305,7 @@ fun TaskGroupsPage(lifecycle: Lifecycle, modifier: Modifier = Modifier, onSwitch
             }
         }
     }
-    // 分组操作改用底部操作面板，与任务操作和详情页保持同一套圆角、字号与行高。
+
     if (actionsExpanded && selected != null) {
         ActionSheet("分组操作", onDismiss = { actionsExpanded = false }) {
             SectionCard {
@@ -239,7 +313,7 @@ fun TaskGroupsPage(lifecycle: Lifecycle, modifier: Modifier = Modifier, onSwitch
                     actionsExpanded = false; nameTarget = selected; nameDialog = true
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                DesignRow("删除分组", "任务本身会保留", R.drawable.ic_stop, enabled = !busy, compact = true) {
+                DesignRow("删除分组", "任务本身会保留", R.drawable.ic_clear_tasks, enabled = !busy, compact = true, danger = true) {
                     actionsExpanded = false; deleteTarget = selected
                 }
             }
@@ -251,24 +325,43 @@ fun TaskGroupsPage(lifecycle: Lifecycle, modifier: Modifier = Modifier, onSwitch
         val trimmed = name.trim()
         val invalid = trimmed.isBlank() || trimmed.length > 50 || trimmed.any(Char::isISOControl) ||
             groups.any { it.id != target?.id && it.name == trimmed }
-        DetailPage(if (target == null) "新建分组" else "重命名分组", "把有关的任务放在一起", { if (!busy) nameDialog = false },
-            footer = { PrimaryAction(if (busy) "正在保存…" else if (target == null) "创建分组" else "保存分组", !busy && !invalid) {
-                mutate(if (target == null) "分组已创建" else "分组已重命名") {
-                    if (target == null) TaskGroups.create(context, name, emptyList()).id
-                    else TaskGroups.update(context, target.id, target.revision, name, target.taskNames).id
+        FormBottomSheet(
+            title = if (target == null) "新建分组" else "重命名分组",
+            subtitle = "把有关的任务放在一起",
+            onDismiss = { if (!busy) nameDialog = false },
+            busy = busy,
+            footer = {
+                PrimaryAction(
+                    if (busy) "正在保存…" else if (target == null) "创建分组" else "保存分组",
+                    !busy && !invalid
+                ) {
+                    mutate(if (target == null) "分组已创建" else "分组已重命名") {
+                        if (target == null) TaskGroups.create(context, name, emptyList()).id
+                        else TaskGroups.update(context, target.id, target.revision, name, target.taskNames).id
+                    }
                 }
-            } }) {
-            DesignField("分组名称", name, { name = it }, "例如：早晨例行、晚间整理。最多 50 个字符。",
-                error = if (trimmed.isNotEmpty() && invalid) "名称非法或与现有分组重复" else null)
-            InfoNotice(if (target == null) "先给分组起个名字，再添加需要依次执行的任务。" else "组内任务与执行顺序会一同保留。")
+            }
+        ) {
+            DesignField(
+                label = "分组名称",
+                value = name,
+                onValueChange = { name = it },
+                hint = "例如：早晨例行、晚间整理。最多 50 个字符。",
+                error = if (trimmed.isNotEmpty() && invalid) "名称非法或与现有分组重复" else null,
+                compact = true
+            )
+            InfoNotice(
+                if (target == null) "先给分组起个名字，再添加需要依次执行的任务。" else "组内任务与执行顺序会一同保留。",
+                compact = true
+            )
         }
     }
     membersTarget?.let { target ->
         val available = taskNames.filterNot { it in target.taskNames }
         GroupTaskPicker(target, available, busy, onDismiss = { if (!busy) membersTarget = null }, onConfirm = { picked ->
-                mutate("任务已加入分组") {
-                    TaskGroups.update(context, target.id, target.revision, target.name, target.taskNames + picked).id
-                }
+            mutate("任务已加入分组") {
+                TaskGroups.update(context, target.id, target.revision, target.name, target.taskNames + picked).id
+            }
         })
     }
     deleteTarget?.let { target ->
@@ -285,8 +378,13 @@ fun TaskGroupsPage(lifecycle: Lifecycle, modifier: Modifier = Modifier, onSwitch
 }
 
 @Composable
-private fun GroupTaskPicker(group: TaskGroup, available: List<String>, busy: Boolean,
-    onDismiss: () -> Unit, onConfirm: (List<String>) -> Unit) {
+private fun GroupTaskPicker(
+    group: TaskGroup,
+    available: List<String>,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>) -> Unit
+) {
     val context = LocalContext.current
     var picked by rememberSaveable(group.id) { mutableStateOf(emptyList<String>()) }
     var descriptions by remember { mutableStateOf(emptyMap<String, String>()) }
@@ -299,14 +397,16 @@ private fun GroupTaskPicker(group: TaskGroup, available: List<String>, busy: Boo
         }
     }
     val selected = available.filter { it in picked }
-    DetailPage("添加任务", group.name, { if (!busy) onDismiss() },
+    DetailPage(
+        "添加任务",
+        group.name,
+        { if (!busy) onDismiss() },
         actions = {
             if (available.isNotEmpty()) TextButton(enabled = !busy, onClick = {
                 picked = if (selected.size == available.size) emptyList() else available
             }) { Text(if (selected.size == available.size) "取消全选" else "全选") }
         },
         footer = {
-            // DetailPage 外层已有 18dp 边距；内容区总宽 840dp，对齐其内侧列表。
             Column(Modifier.widthIn(max = 804.dp).fillMaxWidth().align(Alignment.CenterHorizontally)) {
                 if (available.isNotEmpty()) PrimaryAction(
                     if (busy) "正在添加…" else if (selected.isEmpty()) "添加所选任务" else "添加所选任务（${selected.size}）",
@@ -314,7 +414,8 @@ private fun GroupTaskPicker(group: TaskGroup, available: List<String>, busy: Boo
                 ) { onConfirm(selected) }
                 else PrimaryAction("返回分组", enabled = !busy, onClick = onDismiss)
             }
-        }) {
+        }
+    ) {
         if (available.isEmpty()) {
             EmptyState("所有任务都已在分组中", "你可以返回查看执行顺序。", R.drawable.ic_check)
         } else {
@@ -322,8 +423,13 @@ private fun GroupTaskPicker(group: TaskGroup, available: List<String>, busy: Boo
             WorkCard(Modifier.fillMaxWidth()) {
                 available.forEachIndexed { index, name ->
                     val checked = name in picked
-                    DesignRow(name, descriptions[name].orEmpty(), R.drawable.ic_code, enabled = !busy,
-                        trailing = { Checkbox(checked, enabled = !busy, onCheckedChange = null) }) {
+                    DesignRow(
+                        name,
+                        descriptions[name].orEmpty(),
+                        R.drawable.ic_code,
+                        enabled = !busy,
+                        trailing = { Checkbox(checked, enabled = !busy, onCheckedChange = null) }
+                    ) {
                         picked = if (checked) picked - name else picked + name
                     }
                     if (index < available.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -335,8 +441,14 @@ private fun GroupTaskPicker(group: TaskGroup, available: List<String>, busy: Boo
 
 /** 拖动期间仅调整预览，松手后一次保存；取消手势恢复原顺序。 */
 @Composable
-private fun GroupMembersList(group: TaskGroup, busy: Boolean, modifier: Modifier, onAdd: () -> Unit,
-    onOpenTask: (String) -> Unit, onSave: (TaskGroup, List<String>) -> Unit) {
+private fun GroupMembersList(
+    group: TaskGroup,
+    busy: Boolean,
+    modifier: Modifier,
+    onAdd: () -> Unit,
+    onOpenTask: (String) -> Unit,
+    onSave: (TaskGroup, List<String>) -> Unit
+) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var subtitles by remember(group.id) { mutableStateOf(emptyMap<String, String>()) }
@@ -354,7 +466,7 @@ private fun GroupMembersList(group: TaskGroup, busy: Boolean, modifier: Modifier
             group.taskNames.associateWith { name ->
                 val config = TaskManager.readConfig(context, name)
                 val base = config.desc.ifBlank { config.target?.let { "目标：$it" } ?: "" }
-                val repeated = if (config.loop.mode != com.forest.android.assistant.core.task.TaskLoop.Mode.COUNT || config.loop.count > 1)
+                val repeated = if (config.loop.mode != TaskLoop.Mode.COUNT || config.loop.count > 1)
                     config.loop.describe() else ""
                 listOf(base, repeated).filter(String::isNotBlank).joinToString(" · ")
                     .ifBlank { "脚本任务 · 待运行" }
@@ -382,51 +494,94 @@ private fun GroupMembersList(group: TaskGroup, busy: Boolean, modifier: Modifier
         }
     }
     LaunchedEffect(group.revision, busy) { if (dragging == null) draft = null }
-    LazyColumn(modifier.fillMaxWidth().onGloballyPositioned { listTop = it.positionInRoot().y },
-        state = listState, contentPadding = PaddingValues(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        if (names.isEmpty()) item {
+    LazyColumn(
+        modifier.fillMaxWidth().onGloballyPositioned { listTop = it.positionInRoot().y },
+        state = listState,
+        contentPadding = PaddingValues(bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (names.isEmpty()) item(key = "__empty__") {
             EmptyState("分组暂无任务", "添加已有任务，按你设置的顺序执行。", R.drawable.ic_nav_tasks, "添加任务", onAdd)
         }
-        itemsIndexed(names, key = { _, name -> name }) { index, name ->
+        itemsIndexed(names, key = { _, name -> name }) { _, name ->
             var handleTop by remember { mutableFloatStateOf(0f) }
-            val shape = RoundedCornerShape(topStart = if (index == 0) 18.dp else 0.dp,
-                topEnd = if (index == 0) 18.dp else 0.dp,
-                bottomStart = if (index == names.lastIndex) 18.dp else 0.dp,
-                bottomEnd = if (index == names.lastIndex) 18.dp else 0.dp)
-            SwipeRemoveMember(enabled = !busy && dragging == null, modifier = Modifier.clip(shape),
-                onRemove = { latestSave(latestGroup, latestNames - name) }) {
-                Surface(Modifier.fillMaxWidth(), color = if (dragging == name) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-                    shape = shape) {
-                    Column {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp)
-                            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            // 长按任务图标即可拖动排序，不再单独显示拖拽符号。
-                            Box(Modifier.size(40.dp).semantics { contentDescription = "长按「$name」的图标拖动排序" }
+            val isDragging = dragging == name
+            SwipeRemoveMember(
+                enabled = !busy && dragging == null,
+                modifier = Modifier.clip(RoundedCornerShape(14.dp)),
+                onRemove = { latestSave(latestGroup, latestNames - name) }
+            ) {
+                Surface(
+                    Modifier.fillMaxWidth(),
+                    color = if (isDragging) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                    shadowElevation = if (isDragging) 6.dp else 1.dp,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .heightIn(min = 62.dp)
+                            .padding(horizontal = 13.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier.size(40.dp)
+                                .semantics { contentDescription = "长按「$name」的图标拖动排序" }
                                 .onGloballyPositioned { handleTop = it.positionInRoot().y }
                                 .pointerInput(name, busy) {
                                     if (!busy) detectDragGesturesAfterLongPress(
-                                        onDragStart = { offset -> dragGroup = latestGroup; draft = latestGroup.taskNames; dragging = name; pointerY = handleTop - listTop + offset.y },
-                                        onDrag = { change, amount -> change.consume(); pointerY += amount.y; reorderAtPointer() },
+                                        onDragStart = { offset ->
+                                            dragGroup = latestGroup
+                                            draft = latestGroup.taskNames
+                                            dragging = name
+                                            pointerY = handleTop - listTop + offset.y
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            pointerY += amount.y
+                                            reorderAtPointer()
+                                        },
                                         onDragEnd = {
                                             val result = draft
                                             val original = dragGroup
                                             dragging = null
-                                            if (result != null && original != null && result != original.taskNames) latestSave(original, result) else draft = null
-                                        }, onDragCancel = { dragging = null; draft = null })
-                                }, contentAlignment = Alignment.Center) {
-                                IconTile(R.drawable.ic_code, blue = true)
-                            }
-                            Column(Modifier.weight(1f).clickable(enabled = !busy) { onOpenTask(name) }.padding(horizontal = 12.dp)) {
-                                Text(name, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(subtitles[name] ?: "脚本任务 · 待运行", fontSize = 10.sp, lineHeight = 14.sp,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
-                            }
-                            AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(15.dp))
+                                            if (result != null && original != null && result != original.taskNames) {
+                                                latestSave(original, result)
+                                            } else draft = null
+                                        },
+                                        onDragCancel = { dragging = null; draft = null }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            IconTile(R.drawable.ic_code, blue = true)
                         }
-                        if (index < names.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Column(
+                            Modifier.weight(1f)
+                                .clickable(enabled = !busy) { onOpenTask(name) }
+                                .padding(horizontal = 12.dp)
+                        ) {
+                            Text(
+                                name,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                subtitles[name] ?: "脚本任务 · 待运行",
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        CompositionLocalProvider(LocalContentColor provides Color(AppPalette.OUTLINE)) {
+                            AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -436,21 +591,31 @@ private fun GroupMembersList(group: TaskGroup, busy: Boolean, modifier: Modifier
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SwipeRemoveMember(enabled: Boolean, modifier: Modifier = Modifier,
-    onRemove: () -> Unit, content: @Composable () -> Unit) {
+private fun SwipeRemoveMember(
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onRemove: () -> Unit,
+    content: @Composable () -> Unit
+) {
     val scope = rememberCoroutineScope()
     val threshold = with(LocalDensity.current) { 96.dp.toPx() }
     val state = rememberSwipeToDismissBoxState(positionalThreshold = { width -> minOf(width * .35f, threshold) })
-    SwipeToDismissBox(state = state, modifier = modifier.fillMaxWidth().semantics {
-        customActions = listOf(CustomAccessibilityAction("移出分组") {
-            if (enabled) onRemove()
-            enabled
-        })
-    }, enableDismissFromStartToEnd = false, gesturesEnabled = enabled,
+    SwipeToDismissBox(
+        state = state,
+        modifier = modifier.fillMaxWidth().semantics {
+            customActions = listOf(CustomAccessibilityAction("移出分组") {
+                if (enabled) onRemove()
+                enabled
+            })
+        },
+        enableDismissFromStartToEnd = false,
+        gesturesEnabled = enabled,
         onDismiss = { direction ->
             if (direction == SwipeToDismissBoxValue.EndToStart && enabled) onRemove()
             scope.launch { state.reset() }
-        }, backgroundContent = {
+        },
+        backgroundContent = {
             SwipeDestructiveAction("移出分组", R.drawable.ic_clear_tasks)
-        }) { content() }
+        }
+    ) { content() }
 }

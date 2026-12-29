@@ -71,18 +71,27 @@ internal fun SwipeDeleteTask(
 @Composable
 internal fun SwipeDestructiveAction(label: String, icon: Int) {
     Box(
-        Modifier.fillMaxSize().background(Color(AppPalette.SURFACE_CONTAINER_LOW))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxSize()
+            .background(Color(AppPalette.ERROR_CONTAINER), RoundedCornerShape(16.dp))
+            .padding(horizontal = 18.dp),
         contentAlignment = Alignment.CenterEnd
     ) {
-        Surface(Modifier.width(80.dp).fillMaxHeight(), shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.error,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            Column(Modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
-                AppIcon(icon, modifier = Modifier.size(18.dp))
-                Text(label, fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+        ) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalContentColor provides Color(AppPalette.ERROR)
+            ) {
+                AppIcon(icon, modifier = Modifier.size(20.dp))
             }
+            Text(
+                label,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(AppPalette.ERROR)
+            )
         }
     }
 }

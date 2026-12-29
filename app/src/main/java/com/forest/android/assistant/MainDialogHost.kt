@@ -48,6 +48,19 @@ internal fun MainActivity.MainDialogHost() {
         }, onUpdate = { showAppUpdate = true })
     }
 
+    if (showPermissionsPage) {
+        com.forest.android.assistant.ui.DetailPage(
+            title = "运行准备",
+            subtitle = "能力按需开启，状态一目了然",
+            onBack = { showPermissionsPage = false }
+        ) {
+            PermissionsContent(onOpenSettings = {
+                showPermissionsPage = false
+                mainTab = 3
+            })
+        }
+    }
+
     if (showTransferDialog) TransferPage(tasks.size, taskTransferBusy,
         tasks.isNotEmpty() && !runState.running && !RecordingService.active && !taskTransferBusy && !taskMutationBusy,
         onBack = { showTransferDialog = false },

@@ -178,14 +178,14 @@ class TemplateManagerActivity : ComponentActivity() {
                         },
                         title = {
                             Column(Modifier.padding(start = 8.dp)) {
-                                Text("模板管理", fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
-                                Text("${templates.size} 个常用模板 · 本机保存", fontSize = 9.sp, lineHeight = 12.sp,
+                                Text("模板管理", fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
+                                Text("${templates.size} 个常用模板 · 本机保存", fontSize = 12.sp, lineHeight = 16.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         },
                         actions = {
-                            Box(Modifier.padding(end = 14.dp).size(32.dp)
+                            Box(Modifier.padding(end = 14.dp).size(36.dp)
                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
                                 .clickable(enabled = !busy) {
                                     formError = null
@@ -210,7 +210,7 @@ class TemplateManagerActivity : ComponentActivity() {
                             verticalArrangement = Arrangement.Center
                         ) {
                             Text("无法读取模板", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                            Text(error.orEmpty(), fontSize = 11.sp, lineHeight = 17.sp,
+                            Text(error.orEmpty(), fontSize = 12.sp, lineHeight = 18.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 6.dp, bottom = 12.dp))
                             SecondaryAction("重试") { refresh() }
@@ -224,17 +224,17 @@ class TemplateManagerActivity : ComponentActivity() {
                         }
                         else -> LazyColumn(
                             Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             item {
-                                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                Row(Modifier.fillMaxWidth().padding(bottom = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
-                                    Text("点击模板编辑流程，右侧操作可修改名称或删除", fontSize = 10.sp,
+                                    Text("点击模板编辑流程，右侧操作可修改名称或删除", fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f))
                                     if (error != null) TextButton(onClick = { refresh() }) {
-                                        Text("刷新", fontSize = 10.sp)
+                                        Text("刷新", fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -305,26 +305,27 @@ class TemplateManagerActivity : ComponentActivity() {
         Surface(
             modifier = Modifier.fillMaxWidth().clickable(enabled = !busy, onClick = onOpen),
             color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 1.dp,
             shape = RoundedCornerShape(16.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 FlowIconTile("sequence", small = false)
                 Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
-                    Text(info.name, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
+                    Text(info.name, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         info.description.ifBlank {
                             if (info.nodeCount > 0) "${info.nodeCount} 个步骤" else "空模板，点击编辑"
                         },
-                        fontSize = 10.sp, lineHeight = 14.sp,
+                        fontSize = 12.sp, lineHeight = 17.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp)
                     )
                 }
                 StatusBadge(if (info.nodeCount > 0) "${info.nodeCount} 步" else "空模板")
-                Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp))
+                Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
                     .clickable(enabled = !busy, onClick = onMenu), contentAlignment = Alignment.Center) {
                     AppIcon(R.drawable.ic_more, "模板操作", Modifier.size(16.dp))
                 }

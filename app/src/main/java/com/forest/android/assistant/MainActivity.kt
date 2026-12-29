@@ -64,6 +64,8 @@ class MainActivity : ComponentActivity() {
     /** 任务操作菜单/素材管理 */
     internal var showTransferDialog by mutableStateOf(false)
     internal var showScriptMarket by mutableStateOf(false)
+    internal var showPermissionsPage by mutableStateOf(false)
+    internal var resourceHubTab by mutableStateOf(0)
     internal var showAppUpdate by mutableStateOf(false)
     internal var menuTask by mutableStateOf<String?>(null)
     internal var renamingTask by mutableStateOf<String?>(null)
@@ -333,12 +335,17 @@ class MainActivity : ComponentActivity() {
         menuTask = savedInstanceState?.getString("detail_task")
         if (savedInstanceState == null) intent.getStringExtra("open_task")?.let { menuTask = it }
         showScriptMarket = savedInstanceState?.getBoolean("script_market") ?: false
+        showPermissionsPage = savedInstanceState?.getBoolean("permissions_page") ?: false
+        resourceHubTab = savedInstanceState?.getInt("resource_hub_tab", 0)?.coerceIn(0, 2) ?: 0
         assetsTask = savedInstanceState?.getString("assets_task")
         assetsTask?.let { assets = TaskManager.imageInfos(this, it) }
         taskTransferBusy = pendingExportFile != null
         mainTab = savedInstanceState?.getInt("main_tab", 0)?.coerceIn(0, 3) ?: 0
         if (intent.getBooleanExtra(EXTRA_SHOW_TASKS, false)) mainTab = 0
-        if (intent.getBooleanExtra("open_permissions", false)) mainTab = 2
+        if (intent.getBooleanExtra("open_permissions", false)) {
+            mainTab = 3
+            showPermissionsPage = true
+        }
         showCreateDialog = savedInstanceState?.getBoolean("create_dialog", false) ?: false
         if (savedInstanceState != null) {
             loopEditing = savedInstanceState.getString("loop_task")
@@ -453,7 +460,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra("open_permissions", false)) mainTab = 2
+        if (intent.getBooleanExtra("open_permissions", false)) {
+            mainTab = 3
+            showPermissionsPage = true
+        }
         intent.getStringExtra("open_task")?.let { menuTask = it }
         if (intent.getBooleanExtra(EXTRA_SHOW_TASKS, false)) {
             mainTab = 0
@@ -478,6 +488,8 @@ class MainActivity : ComponentActivity() {
         outState.putString("preview_image", previewAsset?.file?.name)
         outState.putString("detail_task", menuTask)
         outState.putBoolean("script_market", showScriptMarket)
+        outState.putBoolean("permissions_page", showPermissionsPage)
+        outState.putInt("resource_hub_tab", resourceHubTab)
         outState.putString("assets_task", assetsTask)
         outState.putInt("main_tab", mainTab)
         outState.putBoolean("create_dialog", showCreateDialog)

@@ -1,40 +1,30 @@
 package com.forest.android.assistant.ui.main
 
-import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.*
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.*
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.*
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.*
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.*
-import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
-import com.forest.android.assistant.MainActivity
-import com.forest.android.assistant.openCaptureDialog
-import com.forest.android.assistant.openFloatingTasks
-import com.forest.android.assistant.reloadAfterWebDavSync
-import com.forest.android.assistant.R
-import com.forest.android.assistant.ui.*
 import android.content.ClipData
 import android.content.ClipboardManager
-import com.forest.android.assistant.core.floaty.FloatyManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.forest.android.assistant.MainActivity
+import com.forest.android.assistant.R
 import com.forest.android.assistant.core.engine.ScriptRunner
+import com.forest.android.assistant.core.floaty.FloatyManager
 import com.forest.android.assistant.core.image.ScreenCapture
 import com.forest.android.assistant.core.market.DownloadSourcePreference
 import com.forest.android.assistant.core.market.DownloadSourceSettings
@@ -43,61 +33,128 @@ import com.forest.android.assistant.core.update.AppUpdateState
 import com.forest.android.assistant.core.web.LanWebServer
 import com.forest.android.assistant.core.web.LanWebService
 import com.forest.android.assistant.core.web.LanWebState
+import com.forest.android.assistant.openCaptureDialog
+import com.forest.android.assistant.openFloatingTasks
+import com.forest.android.assistant.reloadAfterWebDavSync
+import com.forest.android.assistant.ui.*
+import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
 import com.forest.android.assistant.ui.AppToast as Toast
 
-/** 应用设置页：悬浮球、多任务间隔、截屏通道与更新入口。 */
+/** 「我的」应用设置页：顶置运行准备健康卡 + 清晰 4 组配置。 */
 
-/** 设置页：悬浮球与截屏通道；屏幕拾取工具和悬浮日志入口统一收在悬浮窗面板中。 */
 @Composable
 internal fun MainActivity.SettingsTab(launcherEnabled: Boolean, update: AppUpdateState) {
     val webState by LanWebServer.state.collectAsState()
     var showWebEditor by remember { mutableStateOf(false) }
     var showWebDavSync by remember { mutableStateOf(false) }
+    val readyCount = listOf(a11yEnabled, overlayGranted, captureReady).count { it }
+    val allReady = readyCount == 3
+
     Column(Modifier.fillMaxSize()) {
-        PageHeading("应用设置", "按你习惯的方式工作", compact = true)
-        // 设置页收紧分区和列表间距，减少标题下方及卡片之间的空白。
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        PageHeading("我的", "权限健康状态、悬浮控制与跨端协作", compact = true)
+        Column(
+            Modifier.verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 置顶运行准备健康卡
+            Surface(
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { showPermissionsPage = true },
+                shape = RoundedCornerShape(20.dp),
+                color = Color(AppPalette.INVERSE_SURFACE),
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        Modifier.size(48.dp)
+                            .border(
+                                3.dp,
+                                if (allReady) Color(0xFF88C0A8) else Color(AppPalette.INVERSE_ACCENT),
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "$readyCount/3",
+                            color = if (allReady) Color(0xFFC7DFD2) else Color(AppPalette.INVERSE_ACCENT),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (allReady) "运行准备一切就绪" else "有 ${3 - readyCount} 项能力待开启",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "点击管理无障碍、悬浮窗与截屏通道",
+                            color = Color(AppPalette.INVERSE_SUBTLE),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                    }
+                    CompositionLocalProvider(LocalContentColor provides Color(AppPalette.INVERSE_ON_SURFACE)) {
+                        AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
             SectionLabel("悬浮控制", compact = true)
             WorkCard(Modifier.fillMaxWidth()) {
                 val toggle: () -> Unit = {
                     if (!overlayGranted) FloatyManager.requestOverlayPermission(this@SettingsTab)
                     else ScriptRunner.toggleLauncher(this@SettingsTab)
                 }
-                DesignRow("显示悬浮球", "在其他应用中快速启动任务", R.drawable.ic_floaty,
+                DesignRow(
+                    "显示悬浮球",
+                    "在其他应用中快速启动任务",
+                    R.drawable.ic_floaty,
                     compact = true,
-                    trailing = { Switch(checked = launcherEnabled, onCheckedChange = { toggle() },
-                        modifier = Modifier.scale(0.78f),
-                        colors = SwitchDefaults.colors(checkedTrackColor = Color(AppPalette.PRIMARY), checkedThumbColor = Color.White, uncheckedTrackColor = Color(0xFFE5E9EF), uncheckedThumbColor = Color.White)) }, onClick = toggle)
+                    trailing = {
+                        Switch(
+                            checked = launcherEnabled,
+                            onCheckedChange = { toggle() },
+                            modifier = Modifier.scale(0.84f),
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = Color(AppPalette.PRIMARY),
+                                checkedThumbColor = Color.White,
+                                uncheckedTrackColor = Color(AppPalette.SURFACE_CONTAINER),
+                                uncheckedThumbColor = Color.White
+                            )
+                        )
+                    },
+                    onClick = toggle
+                )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 AutoSnapRow()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DesignRow("打开悬浮任务面板", "查看任务队列及快捷工具", R.drawable.ic_nav_tasks, compact = true) {
+                    openFloatingTasks()
+                }
             }
-            SectionLabel("任务执行", compact = true)
+
+            SectionLabel("执行与识别", compact = true)
             WorkCard(Modifier.fillMaxWidth()) {
                 TaskQueueIntervalRow()
-            }
-            SectionLabel("截图与识别", compact = true)
-            WorkCard(Modifier.fillMaxWidth()) {
-                DesignRow("截屏通道设置", ScreenCapture.mode(this@SettingsTab).label + " · 点击更换并测试",
-                    R.drawable.ic_tool_shot, compact = true) { openCaptureDialog() }
-            }
-            SectionLabel("数据源", compact = true)
-            WorkCard(Modifier.fillMaxWidth()) {
-                DataSourceRow()
-            }
-            SectionLabel("数据同步", compact = true)
-            WorkCard(Modifier.fillMaxWidth()) {
-                DesignRow(
-                    "WebDAV 数据同步",
-                    "手动触发 · 按修改时间比对任务、素材与配置",
-                    R.drawable.ic_export,
-                    compact = true
-                ) { showWebDavSync = true }
-            }
-            SectionLabel("快捷入口", compact = true)
-            WorkCard(Modifier.fillMaxWidth()) {
-                DesignRow("打开悬浮任务面板", "查看任务队列及快捷工具", R.drawable.ic_nav_tasks, compact = true) { openFloatingTasks() }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DesignRow(
+                    "截屏通道设置",
+                    ScreenCapture.mode(this@SettingsTab).label + " · 点击更换并测试",
+                    R.drawable.ic_tool_shot,
+                    compact = true
+                ) { openCaptureDialog() }
+            }
+
+            SectionLabel("协作与同步", compact = true)
+            WorkCard(Modifier.fillMaxWidth()) {
                 DesignRow(
                     "局域网 Web 编辑",
                     if (webState.running) "服务运行中 · ${webState.url.orEmpty()}"
@@ -105,18 +162,39 @@ internal fun MainActivity.SettingsTab(launcherEnabled: Boolean, update: AppUpdat
                     R.drawable.ic_code,
                     compact = true
                 ) { showWebEditor = true }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DesignRow(
+                    "WebDAV 数据同步",
+                    "手动触发 · 按修改时间比对任务、素材与配置",
+                    R.drawable.ic_export,
+                    compact = true
+                ) { showWebDavSync = true }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                DataSourceRow()
             }
-            SectionLabel("版本", compact = true)
+
+            SectionLabel("关于与更新", compact = true)
             WorkCard(Modifier.fillMaxWidth()) {
-                DesignRow("应用更新", "当前版本 ${update.currentVersion}", R.drawable.ic_import,
+                DesignRow(
+                    "应用更新",
+                    "当前版本 ${update.currentVersion}",
+                    R.drawable.ic_import,
                     compact = true,
-                    trailing = if (update.availableUpdate != null) ({ StatusBadge("有新版本", warning = true) }) else null) { showAppUpdate = true }
+                    trailing = if (update.availableUpdate != null) ({ StatusBadge("有新版本", warning = true) }) else null
+                ) { showAppUpdate = true }
             }
-            Text("雕雕助手 · 把时间留给更喜欢的事", fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp))
+
+            Text(
+                "雕雕助手 · 把时间留给更喜欢的事",
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)
+            )
         }
     }
+
     if (showWebEditor) {
         LanWebDialog(
             state = webState,
@@ -149,7 +227,6 @@ private fun MainActivity.LanWebDialog(
     LanEditorPage(state, onDismiss, onStart, onStop, onCopy)
 }
 
-/** 数据源切换：应用更新与脚本市场共用，支持自动匹配或固定 GitHub / CNB。 */
 @Composable
 private fun MainActivity.DataSourceRow() {
     var preference by remember { mutableStateOf(DownloadSourceSettings.selected(this)) }
@@ -163,8 +240,11 @@ private fun MainActivity.DataSourceRow() {
     ) { showSheet = true }
     if (showSheet) {
         ActionSheet("数据源", onDismiss = { showSheet = false }) {
-            Text("选择应用更新与脚本市场使用的数据源", fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "选择应用更新与脚本市场使用的数据源",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(10.dp))
             DownloadSourcePreference.entries.forEachIndexed { index, option ->
                 ChoiceCard(option.label, option.description, selected = preference == option, compact = true) {
@@ -180,10 +260,6 @@ private fun MainActivity.DataSourceRow() {
     }
 }
 
-/**
- * 自动贴边开关：拖动松手后是否自动吸到左右边缘（半隐藏）。
- * 状态持久化在 floaty 偏好中，切换后立即作用于当前悬浮球。
- */
 @Composable
 private fun MainActivity.AutoSnapRow() {
     var autoSnap by remember { mutableStateOf(FloatyManager.isAutoSnapEnabled(this@AutoSnapRow)) }
@@ -191,14 +267,27 @@ private fun MainActivity.AutoSnapRow() {
         autoSnap = next
         FloatyManager.setAutoSnapEnabled(this@AutoSnapRow, next)
     }
-    DesignRow("自动贴边", "拖动后吸附到屏幕左右边缘", R.drawable.ic_tool_point,
+    DesignRow(
+        "自动贴边",
+        "拖动后吸附到屏幕左右边缘",
+        R.drawable.ic_tool_point,
         compact = true,
-        trailing = { Switch(checked = autoSnap, onCheckedChange = apply,
-            modifier = Modifier.scale(0.78f),
-            colors = SwitchDefaults.colors(checkedTrackColor = Color(AppPalette.PRIMARY), checkedThumbColor = Color.White, uncheckedTrackColor = Color(0xFFE5E9EF), uncheckedThumbColor = Color.White)) }) { apply(!autoSnap) }
+        trailing = {
+            Switch(
+                checked = autoSnap,
+                onCheckedChange = apply,
+                modifier = Modifier.scale(0.84f),
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = Color(AppPalette.PRIMARY),
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = Color(AppPalette.SURFACE_CONTAINER),
+                    uncheckedThumbColor = Color.White
+                )
+            )
+        }
+    ) { apply(!autoSnap) }
 }
 
-/** 多任务间隔以秒保存，未确认的输入在旋转屏幕后继续保留。 */
 @Composable
 private fun MainActivity.TaskQueueIntervalRow() {
     var intervalSec by remember { mutableStateOf(TaskExecutionSettings.queueIntervalSec(this@TaskQueueIntervalRow)) }

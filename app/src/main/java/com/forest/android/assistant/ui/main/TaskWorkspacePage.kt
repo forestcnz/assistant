@@ -1,81 +1,143 @@
 package com.forest.android.assistant.ui.main
 
-import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.*
-import androidx.compose.ui.graphics.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.*
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.*
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.*
-import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.forest.android.assistant.MainActivity
-import com.forest.android.assistant.openFloatingTasks
-import com.forest.android.assistant.openTemplateManager
 import com.forest.android.assistant.R
-import com.forest.android.assistant.ui.*
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.flow.FlowCompiler
 import com.forest.android.assistant.core.recording.RecordingService
 import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.core.task.TaskOrder
+import com.forest.android.assistant.editFlow
+import com.forest.android.assistant.editTask
+import com.forest.android.assistant.openFloatingTasks
+import com.forest.android.assistant.ui.*
+import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
 import com.forest.android.assistant.ui.AppToast as Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 任务空间：任务列表、分组入口与长按拖动排序。 */
+/** 工作台：精简深藏青指挥舱、搜索筛选、独立轻浮任务卡片、分组视图与扩展 FAB。 */
 
-/** 任务列表区：标题行（数量 + 导入/导出全部 + 新建） + 列表 */
 @Composable
 internal fun MainActivity.TaskWorkspace(runState: ScriptRunner.RunState) {
     var groupsSelected by rememberSaveable { mutableStateOf(false) }
     var groupCreateSignal by rememberSaveable { mutableStateOf(0) }
     val pages = rememberSaveableStateHolder()
-    Column(Modifier.fillMaxSize()) {
-        PageHeading("任务空间", "雕雕助手 · AUTOMATION COMPANION", compact = true, actions = {
-            if (!groupsSelected) {
-                Box(Modifier.size(32.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                    .clickable { showTransferDialog = true }, contentAlignment = Alignment.Center) {
-                    AppIcon(R.drawable.ic_more, "任务工具", Modifier.size(19.dp))
+    val readyCount = listOf(a11yEnabled, overlayGranted, captureReady).count { it }
+    val commandCard: @Composable () -> Unit = {
+        WorkspaceCommandCard(
+            readyCount = readyCount,
+            running = runState.running,
+            onOpenPermissions = { showPermissionsPage = true },
+            onOpenFloaty = { openFloatingTasks() }
+        )
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            PageHeading(
+                title = "工作台",
+                subtitle = "雕雕助手 · 轻触任务即可配置与编排",
+                compact = true,
+                actions = {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Box(
+                            Modifier.size(36.dp).clickable {
+                                resourceHubTab = 2
+                                mainTab = 1
+                            },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AppIcon(R.drawable.ic_more, "备份与维护", Modifier.size(19.dp))
+                        }
+                    }
                 }
-            } else {
-                // 分组页标题栏的「＋」用于新建分组，与设计稿一致。
-                Box(Modifier.size(32.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                    .clickable { groupCreateSignal++ }, contentAlignment = Alignment.Center) {
-                    AppIcon(R.drawable.ic_add, "新建分组", Modifier.size(19.dp))
+            )
+            Box(Modifier.weight(1f)) {
+                pages.SaveableStateProvider(false) {
+                    RetainedManagementPage(visible = !groupsSelected) {
+                        TaskListSection(
+                            runState = runState,
+                            modifier = Modifier.fillMaxSize(),
+                            headerCard = commandCard,
+                            onSwitchToGroups = { groupsSelected = true }
+                        )
+                    }
+                }
+                pages.SaveableStateProvider(true) {
+                    RetainedManagementPage(visible = groupsSelected) {
+                        TaskGroupsPage(
+                            lifecycle = lifecycle,
+                            modifier = Modifier.fillMaxSize(),
+                            onSwitchToTasks = { groupsSelected = false },
+                            createSignal = groupCreateSignal,
+                            onOpenTask = { menuTask = it },
+                            headerCard = commandCard
+                        )
+                    }
                 }
             }
-        })
-        Box(Modifier.weight(1f)) {
-            pages.SaveableStateProvider(false) {
-                RetainedManagementPage(visible = !groupsSelected) {
-                    TaskListSection(runState, Modifier.fillMaxSize(), onSwitchToGroups = { groupsSelected = true })
-                }
-            }
-            pages.SaveableStateProvider(true) {
-                RetainedManagementPage(visible = groupsSelected) {
-                    TaskGroupsPage(lifecycle, Modifier.fillMaxSize(), onSwitchToTasks = { groupsSelected = false },
-                        createSignal = groupCreateSignal, onOpenTask = { menuTask = it })
-                }
-            }
+        }
+
+        // 扩展主按钮：随全部任务 / 任务分组切换文案与动作。
+        ExtendedFloatingActionButton(
+            onClick = { if (groupsSelected) groupCreateSignal++ else showCreateDialog = true },
+            shape = RoundedCornerShape(16.dp),
+            containerColor = Color(AppPalette.PRIMARY),
+            contentColor = Color(AppPalette.ON_PRIMARY),
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp, pressedElevation = 8.dp),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 14.dp)
+        ) {
+            AppIcon(R.drawable.ic_add, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (groupsSelected) "新建分组" else "新建任务",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }
@@ -90,24 +152,58 @@ private fun MainActivity.RetainedManagementPage(visible: Boolean, content: @Comp
 }
 
 @Composable
-private fun MainActivity.TaskListSection(runState: ScriptRunner.RunState, modifier: Modifier = Modifier, onSwitchToGroups: () -> Unit) {
+private fun MainActivity.TaskListSection(
+    runState: ScriptRunner.RunState,
+    modifier: Modifier = Modifier,
+    headerCard: @Composable () -> Unit,
+    onSwitchToGroups: () -> Unit
+) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
+
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var filterMode by rememberSaveable { mutableIntStateOf(0) } // 0=全部 1=流程 2=脚本 3=定时
+
     // 拖动期间只改预览顺序，松手后一次保存；每秒的列表刷新不会打断拖动。
     var orderDraft by remember { mutableStateOf<List<String>?>(null) }
     var dragging by remember { mutableStateOf<String?>(null) }
     var dragRevision by remember { mutableStateOf(0L) }
     var pointerY by remember { mutableFloatStateOf(0f) }
     var listTop by remember { mutableFloatStateOf(0f) }
+
+    val visualMap = remember(tasks, taskMetadataVersion) {
+        tasks.associate { it.name to FlowCompiler.isVisual(this, it.name) }
+    }
     val tasksByName = tasks.associateBy { it.name }
-    val taskNames = orderDraft ?: tasks.map { it.name }
-    val latestNames by rememberUpdatedState(taskNames)
+    val allNames = orderDraft ?: tasks.map { it.name }
+    val isFiltering = searchQuery.isNotBlank() || filterMode != 0
+
+    val displayedNames = remember(allNames, searchQuery, filterMode, visualMap, schedules, taskSubtitles) {
+        val q = searchQuery.trim()
+        allNames.filter { name ->
+            val isVisual = visualMap[name] == true
+            val hasSchedule = schedules.containsKey(name)
+            val passFilter = when (filterMode) {
+                1 -> isVisual
+                2 -> !isVisual
+                3 -> hasSchedule
+                else -> true
+            }
+            if (!passFilter) return@filter false
+            if (q.isEmpty()) true
+            else name.contains(q, ignoreCase = true) ||
+                taskSubtitles[name].orEmpty().contains(q, ignoreCase = true)
+        }
+    }
+
+    val latestNames by rememberUpdatedState(allNames)
     val latestTasks by rememberUpdatedState(tasks)
+
     fun reorderAtPointer() {
         val name = dragging ?: return
         val from = latestNames.indexOf(name)
-        // 只处理任务行（key 为任务名），标题和工具栏项保持不动。
         val hit = listState.layoutInfo.visibleItemsInfo
             .firstOrNull { pointerY >= it.offset && pointerY < it.offset + it.size } ?: return
         val to = latestNames.indexOf(hit.key as? String)
@@ -115,7 +211,7 @@ private fun MainActivity.TaskListSection(runState: ScriptRunner.RunState, modifi
             orderDraft = latestNames.toMutableList().apply { add(to, removeAt(from)) }
         }
     }
-    // 拖到列表边缘时自动滚动，便于调整长列表。
+
     LaunchedEffect(dragging) {
         if (dragging != null) while (true) {
             val info = listState.layoutInfo
@@ -133,63 +229,193 @@ private fun MainActivity.TaskListSection(runState: ScriptRunner.RunState, modifi
         }
     }
     LaunchedEffect(tasks) { if (dragging == null) orderDraft = null }
-    Column(modifier) {
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).onGloballyPositioned { listTop = it.positionInRoot().y },
-            state = listState,
-            contentPadding = PaddingValues(start = 18.dp, top = 10.dp, end = 18.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp)) {
-            item {
-                Box(Modifier.padding(bottom = 16.dp)) {
-                    TaskWorkspaceHero()
+
+    LazyColumn(
+        modifier = modifier.fillMaxWidth().onGloballyPositioned { listTop = it.positionInRoot().y },
+        state = listState,
+        contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 92.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "__hero__") {
+            headerCard()
+        }
+        item(key = "__controls__") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SegmentedTabs(
+                        options = listOf("全部任务 ${tasks.size}", "任务分组"),
+                        selectedIndex = 0,
+                        modifier = Modifier.weight(1f)
+                    ) { if (it == 1) onSwitchToGroups() }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (searchOpen || searchQuery.isNotBlank()) Color(AppPalette.PRIMARY_CONTAINER)
+                        else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (searchOpen || searchQuery.isNotBlank()) Color(AppPalette.PRIMARY).copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outlineVariant
+                        )
+                    ) {
+                        Box(
+                            Modifier.size(38.dp).clickable {
+                                searchOpen = !searchOpen
+                                if (!searchOpen) searchQuery = ""
+                            },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CompositionLocalProvider(
+                                LocalContentColor provides if (searchOpen || searchQuery.isNotBlank())
+                                    Color(AppPalette.PRIMARY) else Color(AppPalette.ON_SURFACE_VARIANT)
+                            ) {
+                                AppIcon(R.drawable.ic_search, "搜索任务", Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+                if (searchOpen || searchQuery.isNotBlank()) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .heightIn(min = 42.dp)
+                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CompositionLocalProvider(LocalContentColor provides Color(AppPalette.ON_SURFACE_VARIANT)) {
+                            AppIcon(R.drawable.ic_search, null, Modifier.size(16.dp))
+                        }
+                        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
+                                cursorBrush = SolidColor(Color(AppPalette.PRIMARY)),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                decorationBox = { inner ->
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            "搜索任务名称或描述…",
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    inner()
+                                }
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Text(
+                                "清空",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(AppPalette.PRIMARY),
+                                modifier = Modifier.clickable { searchQuery = "" }.padding(4.dp)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("全部", "流程", "脚本", "定时").forEachIndexed { idx, label ->
+                        val active = filterMode == idx
+                        Box(
+                            Modifier.heightIn(min = 32.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (active) Color(AppPalette.INVERSE_SURFACE)
+                                    else MaterialTheme.colorScheme.surface
+                                )
+                                .border(
+                                    1.dp,
+                                    if (active) Color(AppPalette.INVERSE_SURFACE)
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(50)
+                                )
+                                .clickable { filterMode = idx }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) Color.White else Color(AppPalette.ON_SURFACE_VARIANT)
+                            )
+                        }
+                    }
                 }
             }
-            item {
-                Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SegmentedTabs(listOf("全部任务 ${tasks.size}", "任务分组"), 0, Modifier.weight(1f)) {
-                        if (it == 1) onSwitchToGroups()
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Box(Modifier.size(32.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                        .clickable { showCreateDialog = true }, contentAlignment = Alignment.Center) {
-                        AppIcon(R.drawable.ic_add, "新建任务", Modifier.size(20.dp))
-                    }
+        }
+
+        if (tasks.isEmpty()) {
+            item(key = "__empty__") {
+                EmptyState(
+                    "还没有任务",
+                    "点击右下角「新建任务」快速开始，或到「资源库」导入脚本与备份。",
+                    R.drawable.ic_nav_tasks,
+                    "创建第一个任务"
+                ) { showCreateDialog = true }
+            }
+        } else if (displayedNames.isEmpty()) {
+            item(key = "__filtered_empty__") {
+                EmptyState(
+                    "没有匹配的任务",
+                    "试试清空关键词或切换筛选胶囊。",
+                    R.drawable.ic_search,
+                    "重置筛选"
+                ) {
+                    searchQuery = ""
+                    filterMode = 0
                 }
             }
-            if (tasks.isEmpty()) item {
-                EmptyState("还没有任务", "用空白、签到或找图模板快速开始，也可以导入已有 ZIP 文件。",
-                    R.drawable.ic_nav_tasks, "创建第一个任务") { showCreateDialog = true }
-            }
-            // 行按需组合，长任务列表不一次性加载所有内容。
-            itemsIndexed(taskNames, key = { _, name -> name }) { index, name ->
+        } else {
+            itemsIndexed(displayedNames, key = { _, name -> name }) { _, name ->
                 val task = tasksByName[name] ?: return@itemsIndexed
-                // 长按任务图标即可拖动，跟随手指移动，松手自动保存顺序。
+                val isVisual = visualMap[name] == true
                 var iconTop by remember { mutableFloatStateOf(0f) }
-                val dragEnabled = !taskMutationBusy && !taskTransferBusy
-                // 被拖起的行高亮并浮起；其余行平滑移动，拖动过程更直观。
+                // 筛选或搜索状态下禁止拖动排序，避免用子集顺序覆盖完整 TaskOrder。
+                val dragEnabled = !taskMutationBusy && !taskTransferBusy && !isFiltering
                 val isDragging = dragging == name
-                val shape = RoundedCornerShape(topStart = if (index == 0) 18.dp else 0.dp,
-                    topEnd = if (index == 0) 18.dp else 0.dp,
-                    bottomStart = if (index == taskNames.lastIndex) 18.dp else 0.dp,
-                    bottomEnd = if (index == taskNames.lastIndex) 18.dp else 0.dp)
+
                 SwipeDeleteTask(
                     taskName = name,
-                    enabled = dragEnabled && dragging == null && !runState.running && !RecordingService.active && deletingTask == null,
-                    modifier = Modifier.then(if (isDragging) Modifier else Modifier.animateItem()).clip(shape),
+                    enabled = !taskMutationBusy && !taskTransferBusy && dragging == null &&
+                        !runState.running && !RecordingService.active && deletingTask == null,
+                    modifier = Modifier
+                        .then(if (isDragging) Modifier else Modifier.animateItem())
+                        .clip(RoundedCornerShape(16.dp)),
                     onDelete = { deletingTask = name }
                 ) {
-                    Surface(Modifier.fillMaxWidth(),
-                        color = if (isDragging) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-                        shadowElevation = if (isDragging) 8.dp else 0.dp,
-                        shape = shape,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                        Column {
-                            TaskRow(task, runState, iconDragModifier = Modifier
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = if (isDragging) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.surface,
+                        shadowElevation = if (isDragging) 8.dp else 1.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDragging) Color(AppPalette.SUCCESS).copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outlineVariant
+                        )
+                    ) {
+                        TaskRow(
+                            task = task,
+                            isVisual = isVisual,
+                            runState = runState,
+                            iconDragModifier = Modifier
                                 .semantics { contentDescription = "长按「$name」的图标拖动排序" }
                                 .onGloballyPositioned { iconTop = it.positionInRoot().y }
                                 .pointerInput(name, dragEnabled) {
                                     if (dragEnabled) detectDragGesturesAfterLongPress(
                                         onDragStart = { offset ->
-                                            // 长按触发时给一次触感反馈，确认已进入拖动状态。
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             dragRevision = taskOrderRevision
                                             orderDraft = latestTasks.map { it.name }
@@ -212,104 +438,121 @@ private fun MainActivity.TaskListSection(runState: ScriptRunner.RunState, modifi
                                                         runCatching { TaskOrder.save(this@TaskListSection, revision, result) }
                                                             .exceptionOrNull()
                                                     }
-                                                    // 成功或冲突都重新读取，界面始终展示已保存顺序。
                                                     tasks = withContext(Dispatchers.IO) { TaskManager.listTasks(this@TaskListSection) }
                                                     taskOrderRevision = withContext(Dispatchers.IO) { TaskOrder.read(this@TaskListSection).revision }
                                                     orderDraft = null
-                                                    Toast.makeText(this@TaskListSection,
+                                                    Toast.makeText(
+                                                        this@TaskListSection,
                                                         failure?.message ?: "任务顺序已保存",
-                                                        if (failure == null) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+                                                        if (failure == null) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                                    ).show()
                                                 }
                                             } else orderDraft = null
                                         },
                                         onDragCancel = { dragging = null; orderDraft = null }
                                     )
-                                })
-                        }
+                                }
+                        )
                     }
                 }
             }
-            if (tasks.isNotEmpty()) item {
-                Text("长按图标排序 · 左滑任务删除", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
-            }
-            item {
-                MarketBanner("去脚本市场，发现更多可能", "社区好用的脚本，即选即用", Modifier.padding(top = 16.dp)) {
-                    showScriptMarket = true
-                }
-            }
-            item {
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    QuickEntry("导入与导出", R.drawable.ic_import, Modifier.weight(1f)) { showTransferDialog = true }
-                    QuickEntry("悬浮任务面板", R.drawable.ic_floaty, Modifier.weight(1f)) { openFloatingTasks() }
-                }
-            }
-            item {
-                QuickEntry("模板管理", R.drawable.ic_flow, Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                    openTemplateManager()
-                }
+            item(key = "__hint__") {
+                Text(
+                    if (isFiltering) "筛选中暂不可拖动排序 · 清空条件后可长按图标排序"
+                    else "长按图标拖动排序 · 左滑任务删除 · 点右侧芯片直达编辑",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+                )
             }
         }
     }
 }
 
-/** 任务行：图标可长按拖动；名称、定时状态与详情入口；执行操作统一进入悬浮面板。 */
+/** 独立轻浮任务卡：语义图标（长按排序）+ 名称/状态副标 + 右侧「编排/代码」直达芯片。 */
 @Composable
-private fun MainActivity.TaskRow(task: TaskManager.TaskInfo, runState: ScriptRunner.RunState,
-    iconDragModifier: Modifier = Modifier) {
+private fun MainActivity.TaskRow(
+    task: TaskManager.TaskInfo,
+    isVisual: Boolean,
+    runState: ScriptRunner.RunState,
+    iconDragModifier: Modifier = Modifier
+) {
     val schedule = schedules[task.name]
     val enabled = !taskMutationBusy && !taskTransferBusy
-    val visual = remember(task.name, taskMetadataVersion) { FlowCompiler.isVisual(this, task.name) }
-    val subtitle = schedule?.describe()
-        ?: if (visual) "可视化流程 · 待运行"
-        else taskSubtitles[task.name]?.ifBlank { "脚本任务 · 待运行" } ?: "脚本任务 · 待运行"
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { menuTask = task.name }
-        .heightIn(min = 60.dp)
-        .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        // 图标本身作为拖动区域，长按图标即可调整顺序。
+    val isCurrentRunning = runState.running && runState.taskName == task.name
+    val subtitle = buildList {
+        if (schedule != null) add(schedule.describe())
+        else add(if (isVisual) "可视化流程" else "脚本任务")
+        val extra = taskSubtitles[task.name].orEmpty()
+        if (extra.isNotBlank()) add(extra)
+    }.joinToString(" · ")
+
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(enabled = enabled) { menuTask = task.name }
+            .heightIn(min = 66.dp)
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Box(Modifier.size(40.dp).then(iconDragModifier), contentAlignment = Alignment.Center) {
-            val imageTask = task.name.contains("图") || task.name.contains("截")
-            val readingTask = task.name.contains("阅读") || task.name.contains("日志")
-            val checkTask = task.name.contains("签到") || task.name.contains("领取")
             IconTile(
-                when {
+                icon = when {
                     schedule != null -> R.drawable.ic_clock
-                    visual -> R.drawable.ic_flow
-                    imageTask -> R.drawable.ic_tool_shot
-                    readingTask -> R.drawable.ic_tool_log
-                    checkTask -> R.drawable.ic_check
+                    isVisual -> R.drawable.ic_flow
+                    task.name.contains("图") || task.name.contains("截") -> R.drawable.ic_tool_shot
+                    task.name.contains("阅读") || task.name.contains("日志") -> R.drawable.ic_tool_log
+                    task.name.contains("签到") || task.name.contains("领取") -> R.drawable.ic_check
                     else -> R.drawable.ic_code
                 },
-                warm = schedule != null || imageTask,
-                blue = schedule == null && !imageTask
+                warm = schedule != null,
+                blue = schedule == null && !isVisual
             )
         }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(task.name, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .45f))
-            Text(subtitle, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+            Text(
+                task.name,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .45f)
+            )
+            Text(
+                subtitle,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp)
+            )
         }
-        if (runState.running && runState.taskName == task.name) {
+        if (isCurrentRunning) {
             StatusBadge(if (runState.paused) "已暂停" else "运行中", warning = runState.paused)
-        } else if (schedule != null) StatusBadge(schedule.describe())
-        else AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(15.dp))
-    }
-}
-
-/** 首页快捷入口：白底描边按钮，与设计稿的 1/2 网格一致。 */
-@Composable
-private fun MainActivity.QuickEntry(label: String, icon: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(modifier.heightIn(min = 50.dp).clip(RoundedCornerShape(15.dp))
-        .background(MaterialTheme.colorScheme.surface)
-        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(15.dp))
-        .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides Color(AppPalette.ON_SURFACE_VARIANT)) {
-            AppIcon(icon, modifier = Modifier.size(20.dp))
+        } else {
+            val chipBg = if (isVisual) AppPalette.PRIMARY_CONTAINER else AppPalette.BLUE_CONTAINER
+            val chipFg = if (isVisual) AppPalette.ON_PRIMARY_CONTAINER else AppPalette.BLUE
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(chipBg),
+                contentColor = Color(chipFg)
+            ) {
+                Box(
+                    Modifier.heightIn(min = 32.dp)
+                        .clickable(enabled = enabled && !runState.running) {
+                            if (isVisual) editFlow(task.name) else editTask(task.name)
+                        }
+                        .padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (isVisual) "编排" else "代码",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 10.dp))
     }
 }

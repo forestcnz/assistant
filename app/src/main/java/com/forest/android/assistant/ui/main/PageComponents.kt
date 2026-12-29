@@ -17,14 +17,34 @@ import com.forest.android.assistant.MainActivity
 internal fun MainActivity.PageHeading(title: String, subtitle: String, compact: Boolean = false, actions: @Composable () -> Unit = {}) {
     Surface(color = MaterialTheme.colorScheme.background) {
         Column {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp,
-                top = if (compact) 10.dp else 16.dp, bottom = if (compact) 10.dp else 14.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().padding(
+                    start = 18.dp, end = 16.dp,
+                    top = if (compact) 12.dp else 16.dp,
+                    bottom = if (compact) 8.dp else 12.dp
+                ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, fontSize = 23.sp, lineHeight = if (compact) 28.sp else 31.sp, fontWeight = FontWeight.Bold,
-                        letterSpacing = (-1).sp)
-                    Text(subtitle, fontSize = 10.sp, lineHeight = if (compact) 14.sp else 17.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = if (compact) 2.dp else 5.dp))
+                    Text(
+                        title,
+                        fontSize = 22.sp,
+                        lineHeight = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            subtitle,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
                 }
                 actions()
             }
@@ -36,10 +56,23 @@ internal fun MainActivity.PageHeading(title: String, subtitle: String, compact: 
 // 两列等宽，数值从右半列起点左对齐，避免文件名、尺寸和格式各自贴右边。
 @Composable
 internal fun MainActivity.KeyValueRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f))
-        Text(value, fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Start)
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            value,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Start
+        )
     }
 }
