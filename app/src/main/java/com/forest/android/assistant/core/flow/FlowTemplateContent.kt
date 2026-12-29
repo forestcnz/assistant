@@ -15,7 +15,7 @@ object FlowTemplateContent {
         val ids = hashSetOf<String>()
         val types = setOf(
             "click", "swipe", "wait", "log", "toastLog", "gesture", "sequence", "repeat", "condition",
-            "image", "imageNearCenter", "text", "waitCondition", "waitImageAppear", "waitImageGone", "multiImage",
+            "image", "imageNearCenter", "imageStreak", "text", "waitCondition", "waitImageAppear", "waitImageGone", "waitImageAppearGone", "multiImage",
             "waitClick", "waitStable", "imageSwitch", "switchCase", "dialogClear", "repeatClick", "waitEvent",
             "anchor", "onError",
             "break", "continue", "endRound", "pause", "stop"
@@ -101,7 +101,7 @@ object FlowTemplateContent {
                 val second = node.optString("secondKind", props?.optString("secondKind", "text") ?: "text")
                 listOfNotNull(node, props).forEach { fields ->
                     if (type in setOf(
-                            "image", "imageNearCenter", "waitImageAppear", "waitImageGone", "waitClick", "waitEvent", "switchCase"
+                            "image", "imageNearCenter", "imageStreak", "waitImageAppear", "waitImageGone", "waitImageAppearGone", "waitClick", "waitEvent", "switchCase"
                         )) action(fields, "asset")
                     if (type == "multiImage" || type == "dialogClear") {
                         fields.optJSONArray("images")?.let { images ->

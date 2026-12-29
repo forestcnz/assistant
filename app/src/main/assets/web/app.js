@@ -68,11 +68,13 @@
     screen: [
       ["image", "找图", "匹配图片，返回位置"],
       ["imageNearCenter", "找图（近中心）", "多个命中取最靠近屏幕中心"],
+      ["imageStreak", "连续找图", "按间隔连续多次均看到图片才算命中"],
       ["waitClick", "等图点击", "图片出现后点击"],
       ["text", "找字", "匹配文字，返回位置"],
       ["waitCondition", "等待条件成立", "条件满足后继续"],
       ["waitImageAppear", "等待图片出现", "图片出现后继续"],
       ["waitImageGone", "等待图片消失", "图片消失后继续"],
+      ["waitImageAppearGone", "等图出现再消失", "先在限时内等图片出现，出现后再等它消失"],
       ["waitStable", "等待界面稳定", "画面停止变化后继续"],
       ["multiImage", "多图匹配", "任一或全部命中"],
       ["dialogClear", "弹窗清理", "循环点掉一组弹窗"],
@@ -709,6 +711,14 @@
         offsetX: 0, offsetY: 0
       });
     }
+    if (type === "imageStreak") {
+      Object.assign(node.props, {
+        asset: "", threshold: 0.9, region: "",
+        count: 3, intervalSec: 1, timeoutSec: 10,
+        onMatch: "recognize", onMiss: "continue",
+        offsetX: 0, offsetY: 0
+      });
+    }
     if (type === "text") {
       Object.assign(node.props, {
         text: "", match: "contains", timeout: 5000, poll: 300,
@@ -725,6 +735,14 @@
       Object.assign(node.props, {
         asset: "", threshold: 0.9, timeout: 10000, poll: 300,
         region: "", onTimeout: "skip"
+      });
+    }
+    if (type === "waitImageAppearGone") {
+      Object.assign(node.props, {
+        asset: "", threshold: 0.9, region: "",
+        appearTimeoutSec: 5, goneTimeoutSec: 30,
+        poll: 300,
+        onAppearTimeout: "skip", onGoneTimeout: "skip"
       });
     }
     if (type === "multiImage") {
@@ -827,6 +845,12 @@
     return x || y ? `（偏移 ${x}, ${y}）` : "";
   }
 
+  function formatSec(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n === 0) return "0";
+    return Number.isInteger(n) ? String(n) : String(parseFloat(n.toFixed(6)));
+  }
+
   function nodeSummary(node) {
     const p = nodeProperties(node);
     switch (node.type) {
@@ -839,10 +863,21 @@
       case "condition": return `${p.conditionKind === "text" ? "文字存在" : "图片存在"} · ${p.conditionValue || "未设置"}${(p.combine || "single") === "single" && p.click ? ` · 命中后点击${clickOffsetText(p)}` : ""}`;
       case "image": return `${p.asset || "未选择素材"} · ${p.onMatch === "click" ? `命中后点击${clickOffsetText(p)}` : "仅识别"}`;
       case "imageNearCenter": return `${p.asset || "未选择素材"} · 取离屏幕中心最近 · ${p.onMatch === "click" ? `命中后点击${clickOffsetText(p)}` : "仅识别"}`;
+      case "imageStreak": {
+        const timeout = Number(p.timeoutSec ?? 10);
+        const timeoutText = timeout > 0 ? `最长 ${formatSec(timeout)} 秒` : "不限时";
+        const matchText = p.onMatch === "click" ? `命中后点击${clickOffsetText(p)}` : "仅识别";
+        return `${p.asset || "未选择素材"} · 连续 ${p.count ?? 3} 次（间隔 ${formatSec(p.intervalSec ?? 1)} 秒 · ${timeoutText}）· ${matchText}`;
+      }
       case "text": return `查找「${p.text || "未填写"}」 · ${p.onMatch === "click" ? "命中后点击" : "仅识别"}`;
       case "waitCondition": return `${p.conditionKind === "text" ? "文字条件" : "图片条件"} · 超时 ${p.timeout || 10000} ms`;
       case "waitImageAppear": return `${p.asset || "未选择素材"} · 出现后继续`;
       case "waitImageGone": return `${p.asset || "未选择素材"} · 消失后继续`;
+      case "waitImageAppearGone": {
+        const gone = Number(p.goneTimeoutSec ?? 30);
+        const goneText = gone > 0 ? `最长 ${formatSec(gone)} 秒` : "不限时";
+        return `${p.asset || "未选择素材"} · ${formatSec(p.appearTimeoutSec ?? 5)} 秒内出现后再等消失（${goneText}）`;
+      }
       case "multiImage": return `${(p.images || []).length} 张图片 · ${p.matchMode === "all" ? "全部存在" : "任一命中"}${p.onMatch === "click" ? ` · 命中后点击${clickOffsetText(p)}` : ""}`;
       case "waitClick": return `${p.asset || "未选择素材"} · ${Number(p.timeout) > 0 ? `最长 ${p.timeout || 10000} ms` : "一直等待"}${p.stable ? " · 点击后等稳定" : ""}${p.duration ? ` · 按下 ${p.duration} ms` : ""}`;
       case "waitStable": return `画面稳定 · 最长 ${p.timeout ?? 10000} ms`;
@@ -916,7 +951,7 @@
   }
 
   function nodeSymbol(type) {
-    return ({ click: "⌖", swipe: "↗", gesture: "〰", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", imageNearCenter: "◎", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", multiImage: "▦", sequence: "≡", log: "≡", toastLog: "💬", pause: "⏸", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
+    return ({ click: "⌖", swipe: "↗", gesture: "〰", wait: "◷", repeat: "↻", condition: "⑂", image: "▧", imageNearCenter: "◎", imageStreak: "◈", text: "T", waitCondition: "⌛", waitImageAppear: "▧", waitImageGone: "◌", waitImageAppearGone: "◑", multiImage: "▦", sequence: "≡", log: "≡", toastLog: "💬", pause: "⏸", stop: "■", waitClick: "▧", waitStable: "◎", imageSwitch: "⇄", switchCase: "◇", dialogClear: "✕", repeatClick: "⌖", waitEvent: "⏳", anchor: "⚑", onError: "⚠" })[type] || "•";
   }
 
   function listAt(parentId, slot) {
@@ -961,7 +996,7 @@
     const isContainer = ["sequence", "repeat", "condition", "imageSwitch", "onError"].includes(node.type);
     const isExpanded = expanded.has(node.id);
     const title = nodeTitle(node);
-    const asset = (node.type === "image" || node.type === "imageNearCenter") ? (nodeProperties(node).asset || "") : "";
+    const asset = (node.type === "image" || node.type === "imageNearCenter" || node.type === "imageStreak") ? (nodeProperties(node).asset || "") : "";
     const symbol = asset
       ? `<button class="node-symbol image node-thumbnail" data-preview-asset="${esc(asset)}" title="预览 ${esc(asset)}"><img src="${esc(assetPreviewUrl(asset))}" alt="${esc(asset)}"></button>`
       : `<span class="node-symbol ${node.type}">${nodeSymbol(node.type)}</span>`;
@@ -1361,6 +1396,27 @@
         fields += fieldNote("同一张图片出现多次时，取离屏幕中心最近的一个，而不是分数最高的。");
       }
     }
+    if (node.type === "imageStreak") {
+      fields += assetField(p.asset || "");
+      fields += thresholdField("匹配阈值 %", "threshold", p.threshold);
+      fields += textField("识别区域 [X,Y,宽,高]", "region", p.region || "");
+      fields += numberField("连续次数 n", "count", p.count ?? 3, 999, 1);
+      fields += fieldPair(
+        numberField("检测间隔 m（秒）", "intervalSec", p.intervalSec ?? 1, 3600, 0.05, "any"),
+        numberField("最长检查 x（秒，0 不限时）", "timeoutSec", p.timeoutSec ?? 10, 86400, 0, "any")
+      );
+      fields += fieldNote("按间隔 m 秒检测 n 次，全部看到才算命中；中途有一次没看到会重新从第 1 次计数，直到超过最长检查时间 x 秒。");
+      fields += retryFields(p);
+      fields += choiceField("命中后", "onMatch", [["recognize", "仅识别"], ["click", "点击命中位置"]], p.onMatch || "recognize");
+      fields += choiceField("超时未命中时", "onMiss", [["continue", "继续执行"], ["stop", "停止报错"], ...failureActions()], p.onMiss || "continue");
+      if ((p.onMatch || "recognize") === "click") {
+        fields += fieldPair(
+          numberField("点击偏移 X", "offsetX", p.offsetX || 0, 2000, -2000),
+          numberField("点击偏移 Y", "offsetY", p.offsetY || 0, 2000, -2000)
+        );
+        fields += choiceField("点击失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "skip");
+      }
+    }
     if (node.type === "text") {
       fields += textField("查找文字", "text", p.text || "");
       fields += choiceField("匹配方式", "match", [["contains", "包含"], ["exact", "完全相同"]], p.match || "contains");
@@ -1378,6 +1434,20 @@
       fields += fieldPair(numberField("最长等待 ms", "timeout", p.timeout || 10000), numberField("轮询间隔 ms", "poll", p.poll || 300));
       fields += retryFields(p);
       fields += choiceField("超时后", "onTimeout", [["stop", "停止报错"], ["skip", "记录跳过"], ["continue", "继续下一步"], ...failureActions()], p.onTimeout || "skip");
+    }
+    if (node.type === "waitImageAppearGone") {
+      fields += assetField(p.asset || "");
+      fields += thresholdField("匹配阈值 %", "threshold", p.threshold);
+      fields += textField("识别区域 [X,Y,宽,高]", "region", p.region || "");
+      fields += fieldPair(
+        numberField("等待出现 n（秒）", "appearTimeoutSec", p.appearTimeoutSec ?? 5, 86400, 0.05, "any"),
+        numberField("等待消失（秒，0 一直等）", "goneTimeoutSec", p.goneTimeoutSec ?? 30, 86400, 0, "any")
+      );
+      fields += numberField("轮询间隔 ms", "poll", p.poll ?? 300, null, 50);
+      fields += fieldNote("先在 n 秒内等待图片出现；出现后再持续检测，直到图片消失或超过消失等待时长。");
+      fields += retryFields(p);
+      fields += choiceField("未出现超时后", "onAppearTimeout", [["stop", "停止报错"], ["skip", "记录跳过"], ["continue", "继续下一步"], ...failureActions()], p.onAppearTimeout || "skip");
+      fields += choiceField("未消失超时后", "onGoneTimeout", [["stop", "停止报错"], ["skip", "记录跳过"], ["continue", "继续下一步"], ...failureActions()], p.onGoneTimeout || "skip");
     }
     if (node.type === "multiImage") {
       fields += choiceField("匹配方式", "matchMode", [["any", "任一命中"], ["all", "全部存在"]], p.matchMode || "any");
@@ -1615,8 +1685,8 @@
     return `<label class="field"><span>${label}</span><input class="input" data-prop="${key}" value="${esc(value)}"></label>`;
   }
 
-  function numberField(label, key, value, max = null, min = 0) {
-    return `<label class="field"><span>${label}</span><input class="input" type="number" min="${min}"${max == null ? "" : ` max="${max}"`} data-prop="${key}" data-number="true" value="${esc(value)}"></label>`;
+  function numberField(label, key, value, max = null, min = 0, step = null) {
+    return `<label class="field"><span>${label}</span><input class="input" type="number" min="${min}"${max == null ? "" : ` max="${max}"`}${step == null ? "" : ` step="${esc(step)}"`} data-prop="${key}" data-number="true" value="${esc(value)}"></label>`;
   }
 
   function thresholdField(label, key, value) {

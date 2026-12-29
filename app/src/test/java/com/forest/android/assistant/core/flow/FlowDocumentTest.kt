@@ -260,4 +260,34 @@ class FlowDocumentTest {
         assertEquals("异常兜底 - 出错后暂停", FlowModuleCatalog.displayName(err))
         assertTrue(FlowModuleCatalog.summary(err).contains("暂停"))
     }
+
+    @Test
+    fun imageStreakAndAppearGoneCreateSummarizeAndCollectAssets() {
+        val document = FlowDocument.parse(document())
+        val streak = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("imageStreak"))
+        assertTrue(FlowModuleCatalog.supported("imageStreak"))
+        assertTrue(document.canInsert("imageStreak", null, "children"))
+        FlowModuleCatalog.putProperty(streak, "asset", "images/target.png")
+        FlowModuleCatalog.putProperty(streak, "count", 4)
+        FlowModuleCatalog.putProperty(streak, "intervalSec", 0.5)
+        FlowModuleCatalog.putProperty(streak, "timeoutSec", 0.0)
+        FlowModuleCatalog.putProperty(streak, "onMatch", "click")
+        assertEquals("target.png · 连续 4 次（间隔 0.5 秒 · 不限时）· 命中后点击", FlowModuleCatalog.summary(streak))
+
+        val appearGone = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("waitImageAppearGone"))
+        assertTrue(FlowModuleCatalog.supported("waitImageAppearGone"))
+        assertTrue(document.canInsert("waitImageAppearGone", null, "children"))
+        FlowModuleCatalog.putProperty(appearGone, "asset", "loading.png")
+        FlowModuleCatalog.putProperty(appearGone, "appearTimeoutSec", 5.0)
+        FlowModuleCatalog.putProperty(appearGone, "goneTimeoutSec", 0.0)
+        assertEquals("loading.png · 5 秒内出现后再等消失（不限时）", FlowModuleCatalog.summary(appearGone))
+
+        FlowModuleCatalog.putProperty(appearGone, "goneTimeoutSec", 12.5)
+        assertEquals("loading.png · 5 秒内出现后再等消失（最长 12.5 秒）", FlowModuleCatalog.summary(appearGone))
+
+        document.insert(null, "children", 0, appearGone)
+        document.insert(null, "children", 0, streak)
+        assertEquals(setOf("target.png", "loading.png"), document.imageNames())
+        document.validate()
+    }
 }

@@ -1926,12 +1926,12 @@ class FlowEditorActivity : ComponentActivity() {
 internal fun flowIcon(type: String): Int = when (type) {
     "click", "repeatClick" -> R.drawable.ic_click
     "swipe" -> R.drawable.ic_swipe
-    "wait", "waitCondition", "waitImageAppear", "waitImageGone", "waitClick", "waitStable", "waitEvent" -> R.drawable.ic_clock
+    "wait", "waitCondition", "waitImageAppear", "waitImageGone", "waitImageAppearGone", "waitClick", "waitStable", "waitEvent" -> R.drawable.ic_clock
     "log", "toastLog" -> R.drawable.ic_tool_log
     "sequence" -> R.drawable.ic_sequence
     "repeat" -> R.drawable.ic_loop
     "condition", "imageSwitch" -> R.drawable.ic_condition
-    "image", "imageNearCenter", "switchCase" -> R.drawable.ic_image
+    "image", "imageNearCenter", "imageStreak", "switchCase" -> R.drawable.ic_image
     "multiImage", "dialogClear" -> R.drawable.ic_multi
     "text" -> R.drawable.ic_text
     "anchor" -> R.drawable.ic_anchor

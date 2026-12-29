@@ -104,12 +104,22 @@ class FlowTemplateContentTest {
             .put("props", JSONObject().put("images", JSONArray().put(JSONObject().put("asset", "dialog.png"))))
         val tap = JSONObject().put("id", "tap").put("type", "repeatClick").put("props", JSONObject())
         val stable = JSONObject().put("id", "stable").put("type", "waitStable").put("props", JSONObject())
-        val source = document(switch, waitClick, waitEvent, clear, tap, stable)
+        val streak = JSONObject().put("id", "streak").put("type", "imageStreak")
+            .put("props", JSONObject().put("asset", "streak.png"))
+        val appearGone = JSONObject().put("id", "appear_gone").put("type", "waitImageAppearGone")
+            .put("props", JSONObject().put("asset", "images/appear-gone.png"))
+        val source = document(switch, waitClick, waitEvent, clear, tap, stable, streak, appearGone)
 
-        assertEquals(setOf("case.png", "click.png", "event.png", "dialog.png"), FlowTemplateContent.imageNames(source))
+        assertEquals(
+            setOf("case.png", "click.png", "event.png", "dialog.png", "streak.png", "appear-gone.png"),
+            FlowTemplateContent.imageNames(source)
+        )
+        val parsed = FlowTemplateContent.parse(source.toString())
+        assertEquals(8, parsed.getJSONArray("nodes").length())
         val updated = FlowTemplateContent.remapImages(source, mapOf(
             "case.png" to "case-new.png", "click.png" to "click-new.png",
-            "event.png" to "event-new.png", "dialog.png" to "dialog-new.png"
+            "event.png" to "event-new.png", "dialog.png" to "dialog-new.png",
+            "streak.png" to "streak-new.png", "appear-gone.png" to "appear-gone-new.png"
         ))
         val nodes = updated.getJSONArray("nodes")
         assertEquals("case-new.png",
@@ -118,6 +128,8 @@ class FlowTemplateContentTest {
         assertEquals("event-new.png", nodes.getJSONObject(2).getJSONObject("props").getString("asset"))
         assertEquals("dialog-new.png",
             nodes.getJSONObject(3).getJSONObject("props").getJSONArray("images").getJSONObject(0).getString("asset"))
+        assertEquals("streak-new.png", nodes.getJSONObject(6).getJSONObject("props").getString("asset"))
+        assertEquals("images/appear-gone-new.png", nodes.getJSONObject(7).getJSONObject("props").getString("asset"))
     }
 
     @Test fun previewsTemplatesContainingAnchors() {

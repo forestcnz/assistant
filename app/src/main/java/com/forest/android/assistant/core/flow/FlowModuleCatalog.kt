@@ -46,11 +46,13 @@ object FlowModuleCatalog {
 
         Definition("image", "image", null, "找图", "匹配图片并返回位置", Category.SCREEN),
         Definition("imageNearCenter", "imageNearCenter", null, "找图（近中心）", "多个命中时取最靠近屏幕中心的一个", Category.SCREEN),
+        Definition("imageStreak", "imageStreak", null, "连续找图", "按间隔连续多次均看到图片才算命中", Category.SCREEN),
         Definition("waitClick", "waitClick", null, "等图点击", "图片出现后点击", Category.SCREEN),
         Definition("text", "text", null, "找字", "匹配文字并返回位置", Category.SCREEN),
         Definition("waitCondition", "waitCondition", null, "等待条件成立", "条件满足后继续", Category.SCREEN),
         Definition("waitImageAppear", "waitImageAppear", null, "等待图片出现", "图片出现后继续", Category.SCREEN),
         Definition("waitImageGone", "waitImageGone", null, "等待图片消失", "图片消失后继续", Category.SCREEN),
+        Definition("waitImageAppearGone", "waitImageAppearGone", null, "等图出现再消失", "先在限时内等图片出现，出现后再等它消失", Category.SCREEN),
         Definition("multiImage", "multiImage", null, "多图匹配", "任一或全部命中", Category.SCREEN)
     )
 
@@ -97,6 +99,18 @@ object FlowModuleCatalog {
                 } else {
                     props.put("region", "").put("onTimeout", "skip")
                 }
+            }
+            "imageStreak" -> {
+                props.put("asset", "").put("threshold", 0.9).put("region", "")
+                    .put("count", 3).put("intervalSec", 1.0).put("timeoutSec", 10.0)
+                    .put("onMatch", "recognize").put("onMiss", "continue")
+                    .put("offsetX", 0).put("offsetY", 0)
+            }
+            "waitImageAppearGone" -> {
+                props.put("asset", "").put("threshold", 0.9).put("region", "")
+                    .put("appearTimeoutSec", 5.0).put("goneTimeoutSec", 30.0)
+                    .put("poll", 300)
+                    .put("onAppearTimeout", "skip").put("onGoneTimeout", "skip")
             }
             "text" -> props.put("text", "").put("match", "contains")
                 .put("timeout", 5000).put("poll", 300)
@@ -201,10 +215,26 @@ object FlowModuleCatalog {
                 if (props.optString("onMatch", "recognize") == "click") "命中后点击" + clickOffsetSummary(props) else "仅识别"
             "imageNearCenter" -> imageLabel(props.optString("asset")) + " · 取离屏幕中心最近 · " +
                 if (props.optString("onMatch", "recognize") == "click") "命中后点击" + clickOffsetSummary(props) else "仅识别"
+            "imageStreak" -> {
+                val count = props.optInt("count", 3)
+                val interval = formatSeconds(props.optDouble("intervalSec", 1.0))
+                val timeout = props.optDouble("timeoutSec", 10.0)
+                val timeoutText = if (timeout > 0.0) "最长 ${formatSeconds(timeout)} 秒" else "不限时"
+                val matchText = if (props.optString("onMatch", "recognize") == "click") {
+                    "命中后点击" + clickOffsetSummary(props)
+                } else "仅识别"
+                "${imageLabel(props.optString("asset"))} · 连续 $count 次（间隔 $interval 秒 · $timeoutText）· $matchText"
+            }
             "text" -> "查找「${props.optString("text").ifBlank { "未填写" }}」 · " +
                 if (props.optString("onMatch", "recognize") == "click") "命中后点击" else "仅识别"
             "waitImageAppear" -> imageLabel(props.optString("asset")) + " · 出现后继续"
             "waitImageGone" -> imageLabel(props.optString("asset")) + " · 消失后继续"
+            "waitImageAppearGone" -> {
+                val appear = formatSeconds(props.optDouble("appearTimeoutSec", 5.0))
+                val gone = props.optDouble("goneTimeoutSec", 30.0)
+                val goneText = if (gone > 0.0) "最长 ${formatSeconds(gone)} 秒" else "不限时"
+                "${imageLabel(props.optString("asset"))} · $appear 秒内出现后再等消失（$goneText）"
+            }
             "multiImage" -> {
                 val count = props.optJSONArray("images")?.length() ?: 0
                 "$count 张图片 · " + (if (props.optString("matchMode", "any") == "all") "全部存在" else "任一命中") +
@@ -244,8 +274,16 @@ object FlowModuleCatalog {
     fun supported(type: String): Boolean = type in setOf(
         "click", "swipe", "wait", "log", "toastLog", "repeatClick", "sequence", "repeat", "condition",
         "break", "continue", "endRound", "pause", "stop", "anchor", "onError",
-        "image", "imageNearCenter", "text", "waitCondition", "waitImageAppear", "waitImageGone", "waitClick", "multiImage"
+        "image", "imageNearCenter", "imageStreak", "text", "waitCondition", "waitImageAppear", "waitImageGone",
+        "waitImageAppearGone", "waitClick", "multiImage"
     )
+
+    /** 格式化秒数：整数去除小数点，小数去除尾零。 */
+    fun formatSeconds(value: Double): String {
+        if (!value.isFinite() || value == 0.0) return "0"
+        return if (value % 1.0 == 0.0) value.toLong().toString()
+        else java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+    }
 
     fun conditionSummary(props: JSONObject): String {
         val first = when (props.optString("conditionKind", "image")) {

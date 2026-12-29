@@ -421,6 +421,7 @@ class FlowCompilerTest {
         val script = FlowCompiler.compile(document(
             node("img", "image", JSONObject().put("asset", "a.png")),
             node("center", "imageNearCenter", JSONObject().put("asset", "a.png")),
+            node("streak", "imageStreak", JSONObject().put("asset", "a.png")),
             node("txt_c", "text", JSONObject().put("text", "确定").put("match", "contains")),
             node("txt_e", "text", JSONObject().put("text", "取消").put("match", "exact")),
             node("cond", "condition", JSONObject().put("conditionKind", "image").put("conditionValue", "a.png"))
@@ -428,6 +429,7 @@ class FlowCompilerTest {
             node("wcond", "waitCondition", JSONObject().put("conditionKind", "text").put("conditionValue", "确定")),
             node("wapp", "waitImageAppear", JSONObject().put("asset", "a.png")),
             node("wgone", "waitImageGone", JSONObject().put("asset", "a.png")),
+            node("wag", "waitImageAppearGone", JSONObject().put("asset", "a.png")),
             node("wc", "waitClick", JSONObject().put("asset", "a.png")),
             node("mi", "multiImage", JSONObject().put("images", JSONArray()
                 .put(JSONObject().put("asset", "a.png").put("threshold", 0.9)))),
@@ -500,5 +502,99 @@ class FlowCompilerTest {
                     .put("props", JSONObject().put("mode", "invalid"))
             ))
         }
+    }
+
+    @Test
+    fun compilesImageStreakModule() {
+        val script = FlowCompiler.compile(document(
+            node("streak", "imageStreak", JSONObject()
+                .put("asset", "ready.png").put("threshold", 0.85)
+                .put("region", "[10,20,300,400]")
+                .put("count", 4).put("intervalSec", 1.5).put("timeoutSec", 12.0)
+                .put("onMatch", "click").put("offsetX", 6).put("offsetY", -4)
+                .put("onMiss", "pause_retry").put("failure", "stop")
+                .put("retries", 2).put("retryGap", 400))
+        ))
+
+        assertTrue(script.contains("function __flowImageStreak("))
+        assertTrue(script.contains(
+            "__flowImageStreak(\"images/ready.png\", 4, 1500, 12000, { threshold: 0.85, region: [10, 20, 300, 400] })"
+        ))
+        assertTrue(script.contains("__flow_streak_retry: while (true) {"))
+        assertTrue(script.contains("for (var __flow_streak_try = 0; __flow_streak_try <= 2; __flow_streak_try++) {"))
+        assertTrue(script.contains("click(__flow_streak.x + (6), __flow_streak.y + (-4))"))
+        assertTrue(script.contains("{ __flowPause(\"识别未命中，已暂停\", true); continue __flow_streak_retry; }"))
+        assertTrue(script.contains("throw Error('点击失败');"))
+
+        val unlimited = FlowCompiler.compile(document(
+            node("s0", "imageStreak", JSONObject()
+                .put("asset", "ready.png").put("count", 2)
+                .put("intervalSec", 0.5).put("timeoutSec", 0.0))
+        ))
+        assertTrue(unlimited.contains("__flowImageStreak(\"images/ready.png\", 2, 500, 0, { threshold: 0.9 })"))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            FlowCompiler.compile(document(node("b1", "imageStreak", JSONObject().put("asset", "a.png").put("count", 0))))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            FlowCompiler.compile(document(node("b2", "imageStreak", JSONObject().put("asset", "a.png").put("intervalSec", 0.01))))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            FlowCompiler.compile(document(node("b3", "imageStreak", JSONObject().put("asset", "a.png").put("timeoutSec", -1.0))))
+        }
+    }
+
+    @Test
+    fun compilesWaitImageAppearGoneModule() {
+        val script = FlowCompiler.compile(document(
+            node("wag", "waitImageAppearGone", JSONObject()
+                .put("asset", "loading.png").put("threshold", 0.82)
+                .put("region", "[0,0,500,500]")
+                .put("appearTimeoutSec", 3.5).put("goneTimeoutSec", 0.0)
+                .put("poll", 200)
+                .put("onAppearTimeout", "pause_retry").put("onGoneTimeout", "stop")
+                .put("retries", 1).put("retryGap", 300))
+        ))
+
+        assertTrue(script.contains("function __flowWaitImageAppearGone("))
+        assertTrue(script.contains(
+            "__flowWaitImageAppearGone(\"images/loading.png\", 3500, 0, 200, { threshold: 0.82, region: [0, 0, 500, 500] })"
+        ))
+        assertTrue(script.contains("__flow_wag_retry: while (true) {"))
+        assertTrue(script.contains("for (var __flow_wag_try = 0; __flow_wag_try <= 1; __flow_wag_try++) {"))
+        assertTrue(script.contains("if (__flow_wag === 'appear_timeout') {"))
+        assertTrue(script.contains("{ __flowPause(\"等待图片出现超时，已暂停\", true); continue __flow_wag_retry; }"))
+        assertTrue(script.contains("} else if (__flow_wag === 'gone_timeout') {"))
+        assertTrue(script.contains("throw Error('等待图片消失超时');"))
+
+        val samePolicy = FlowCompiler.compile(document(
+            node("wag2", "waitImageAppearGone", JSONObject()
+                .put("asset", "loading.png").put("appearTimeoutSec", 2.0).put("goneTimeoutSec", 5.0)
+                .put("onAppearTimeout", "stop").put("onGoneTimeout", "stop"))
+        ))
+        assertTrue(samePolicy.contains("throw Error('等待图片出现超时');"))
+        assertTrue(samePolicy.contains("throw Error('等待图片消失超时');"))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            FlowCompiler.compile(document(node("b1", "waitImageAppearGone", JSONObject().put("asset", "a.png").put("appearTimeoutSec", 0.01))))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            FlowCompiler.compile(document(node("b2", "waitImageAppearGone", JSONObject().put("asset", "a.png").put("goneTimeoutSec", -1.0))))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            FlowCompiler.compile(document(node("b3", "waitImageAppearGone", JSONObject().put("asset", "a.png").put("poll", 10))))
+        }
+    }
+
+    @Test
+    fun replacesNewModuleImageReferences() {
+        val doc = document(
+            node("s", "imageStreak", JSONObject().put("asset", "old.png")),
+            node("w", "waitImageAppearGone", JSONObject().put("asset", "images/old.png"))
+        )
+        val updated = FlowCompiler.replaceImageReferences(doc.toString(), "old.png", "new.png")
+        val nodes = JSONObject(updated!!).getJSONArray("nodes")
+        assertEquals("new.png", nodes.getJSONObject(0).getJSONObject("props").getString("asset"))
+        assertEquals("images/new.png", nodes.getJSONObject(1).getJSONObject("props").getString("asset"))
     }
 }

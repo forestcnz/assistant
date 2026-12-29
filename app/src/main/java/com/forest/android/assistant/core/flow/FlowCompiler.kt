@@ -240,6 +240,28 @@ function __flowImageNearCenter(path, timeoutMs, intervalMs, options) {
         sleep(intervalMs);
     }
 }
+/** 连续找图：间隔 intervalMs 持续检测，连续 count 次均命中时返回最后一次命中点；中途未命中则清零重计，超时返回 null。 */
+function __flowImageStreak(path, count, intervalMs, timeoutMs, options) {
+    if (!requestScreenCapture()) throw __flowFatal('截屏不可用');
+    var template = __flowTemplates[path];
+    if (!template) return null;
+    var deadline = timeoutMs > 0 ? __flowNow() + timeoutMs : Infinity;
+    var streak = 0;
+    while (true) {
+        var shot = captureScreen();
+        if (!shot) throw Error('截图失败');
+        var point = null;
+        try { point = images.findImage(shot, template, options); }
+        finally { images.release(shot); }
+        if (point) {
+            if (++streak >= count) return point;
+        } else {
+            streak = 0;
+        }
+        if (__flowNow() >= deadline) return null;
+        sleep(intervalMs);
+    }
+}
 function __flowText(text, options) {
     if (!requestScreenCapture()) throw __flowFatal('截屏不可用');
     if (!ocr.ready() && !ocr.init()) throw __flowFatal('OCR 初始化失败');
@@ -287,6 +309,36 @@ function __flowWaitImageGone(path, timeoutMs, intervalMs, options) {
         if (!exists) return true;
         if (__flowNow() - started >= timeoutMs) return false;
         sleep(intervalMs);
+    }
+}
+/** 等图出现再消失：先在 appearTimeoutMs 内等待图片出现；出现后再等待图片消失（goneTimeoutMs=0 表示一直等待）。 */
+function __flowWaitImageAppearGone(path, appearTimeoutMs, goneTimeoutMs, intervalMs, options) {
+    if (!requestScreenCapture()) throw __flowFatal('截屏不可用');
+    var template = __flowTemplates[path];
+    if (!template) throw __flowFatal('图片素材不存在');
+    var appearDeadline = __flowNow() + appearTimeoutMs;
+    var appeared = false;
+    while (true) {
+        var shot = captureScreen();
+        if (!shot) throw Error('截图失败');
+        var exists = false;
+        try { exists = images.existsImage(shot, template, options); }
+        finally { images.release(shot); }
+        if (exists) { appeared = true; break; }
+        if (__flowNow() >= appearDeadline) break;
+        sleep(intervalMs);
+    }
+    if (!appeared) return 'appear_timeout';
+    var goneDeadline = goneTimeoutMs > 0 ? __flowNow() + goneTimeoutMs : Infinity;
+    while (true) {
+        sleep(intervalMs);
+        var shot2 = captureScreen();
+        if (!shot2) throw Error('截图失败');
+        var stillExists = false;
+        try { stillExists = images.existsImage(shot2, template, options); }
+        finally { images.release(shot2); }
+        if (!stillExists) return 'ok';
+        if (__flowNow() >= goneDeadline) return 'gone_timeout';
     }
 }
 function __flowMultiImage(entries, mode, timeoutMs, intervalMs, options) {
@@ -634,16 +686,17 @@ function __flowMain() {
                 "wait" -> out.append(pad).append("sleep(${number(properties, "duration", 1000)});\n")
                 "log" -> out.append(pad).append("log(${quoted(properties.optString("text"))});\n")
                 "toastLog" -> out.append(pad).append("toastLog(${quoted(properties.optString("text"))});\n")
-                "image", "imageNearCenter", "text" -> {
+                "image", "imageNearCenter", "imageStreak", "text" -> {
                     val expression = when (type) {
                         "image" -> imageSearch(properties, templates)
                         "imageNearCenter" -> imageNearCenterSearch(properties, templates)
+                        "imageStreak" -> imageStreakSearch(properties, templates)
                         else -> textSearch(properties)
                     }
                     val clickEnabled = properties.optString("onMatch", "recognize") == "click"
                     val missPlan = failurePlan(properties, "onMiss", "continue", anchors)
                     val clickPlan = failurePlan(properties, "failure", "skip", anchors)
-                    val pointLike = type == "image" || type == "imageNearCenter"
+                    val pointLike = type == "image" || type == "imageNearCenter" || type == "imageStreak"
                     // 找图命中后的落点可以相对模板中心偏移 X/Y 像素，偏移为 0 时保持原脚本输出不变。
                     val offsetX = if (pointLike) offset(properties, "offsetX") else 0
                     val offsetY = if (pointLike) offset(properties, "offsetY") else 0
@@ -725,6 +778,50 @@ function __flowMain() {
                         } else {
                             out.append(bodyPad).append("var $variable = $expression;\n")
                             emitFailure(out, bodyPad, variable, plan, message, retryLabel)
+                        }
+                    }
+                }
+                "waitImageAppearGone" -> {
+                    val path = imagePath(properties.getString("asset")).also { templates.add(it) }
+                    val appearTimeoutSec = properties.optDouble("appearTimeoutSec", 5.0)
+                    require(appearTimeoutSec.isFinite() && appearTimeoutSec in 0.05..86400.0) { "等待出现时间需为 0.05～86400 秒" }
+                    val appearTimeoutMs = Math.round(appearTimeoutSec * 1000.0)
+                    val goneTimeoutSec = properties.optDouble("goneTimeoutSec", 30.0)
+                    require(goneTimeoutSec.isFinite() && goneTimeoutSec in 0.0..86400.0) { "等待消失时间需为 0～86400 秒" }
+                    val goneTimeoutMs = Math.round(goneTimeoutSec * 1000.0)
+                    val interval = positive(properties, "poll", 300, 50)
+                    val options = "{ threshold: ${threshold(properties)}${region(properties)} }"
+                    val expression = "__flowWaitImageAppearGone(${quoted(path)}, $appearTimeoutMs, $goneTimeoutMs, $interval, $options)"
+                    val appearPlan = failurePlan(properties, "onAppearTimeout", "skip", anchors)
+                    val gonePlan = failurePlan(properties, "onGoneTimeout", "skip", anchors)
+                    val retries = retriesOf(properties)
+                    val retryLabel = "${variable}_retry"
+                    val needsPauseRetry = appearPlan.action == "pause_retry" || gonePlan.action == "pause_retry"
+                    val emitStageFailure: (String) -> Unit = { bodyPad ->
+                        val emitAppear = !(appearPlan.silent && appearPlan.action == "skip")
+                        val emitGone = !(gonePlan.silent && gonePlan.action == "skip")
+                        if (emitAppear || emitGone) {
+                            out.append(bodyPad).append("if ($variable === 'appear_timeout') {\n")
+                            if (emitAppear) emitPlanBody(out, bodyPad + "    ", appearPlan, "等待图片出现超时", retryLabel)
+                            out.append(bodyPad).append("} else if ($variable === 'gone_timeout') {\n")
+                            if (emitGone) emitPlanBody(out, bodyPad + "    ", gonePlan, "等待图片消失超时", retryLabel)
+                            out.append(bodyPad).append("}\n")
+                        }
+                    }
+                    emitWithPauseRetry(out, pad, retryLabel, needsPauseRetry) { bodyPad ->
+                        if (retries > 0) {
+                            out.append(bodyPad).append("var $variable = 'appear_timeout';\n")
+                            out.append(bodyPad).append("var ${variable}_ok = false;\n")
+                            out.append(bodyPad).append("for (var ${variable}_try = 0; ${variable}_try <= $retries; ${variable}_try++) {\n")
+                            out.append(bodyPad).append("    if (${variable}_try > 0) sleep(${retryGapOf(properties)});\n")
+                            out.append(bodyPad).append("    $variable = $expression;\n")
+                            out.append(bodyPad).append("    ${variable}_ok = ($variable === 'ok');\n")
+                            out.append(bodyPad).append("    if (${variable}_ok) break;\n")
+                            out.append(bodyPad).append("}\n")
+                            emitStageFailure(bodyPad)
+                        } else {
+                            out.append(bodyPad).append("var $variable = $expression;\n")
+                            emitStageFailure(bodyPad)
                         }
                     }
                 }
@@ -1217,7 +1314,7 @@ function __flowMain() {
                 val secondary = node.optString("secondKind", props?.optString("secondKind") ?: "")
                 listOfNotNull(node, props).forEach { fields ->
                     if (type in setOf(
-                            "image", "imageNearCenter", "waitImageAppear", "waitImageGone", "waitClick", "waitEvent", "switchCase"
+                            "image", "imageNearCenter", "imageStreak", "waitImageAppear", "waitImageGone", "waitImageAppearGone", "waitClick", "waitEvent", "switchCase"
                         )) replace(fields, "asset")
                     if (type == "multiImage" || type == "dialogClear") {
                         fields.optJSONArray("images")?.let { images ->
@@ -1293,6 +1390,20 @@ function __flowMain() {
         val threshold = node.optDouble("threshold", 0.9)
         require(threshold.isFinite() && threshold in 0.0..1.0) { "找图阈值不合法" }
         return "__flowImageNearCenter(${quoted(path)}, $timeout, $interval, { threshold: $threshold${region(node)} })"
+    }
+
+    /** 连续找图：按 intervalSec 间隔连续命中 count 次，最长等待 timeoutSec 秒（0 表示不限时）。 */
+    private fun imageStreakSearch(node: JSONObject, templates: MutableSet<String>): String {
+        val path = imagePath(node.getString("asset")).also { templates.add(it) }
+        val count = node.optInt("count", 3)
+        require(count in 1..999) { "连续次数需为 1～999" }
+        val intervalSec = node.optDouble("intervalSec", 1.0)
+        require(intervalSec.isFinite() && intervalSec in 0.05..3600.0) { "检测间隔需为 0.05～3600 秒" }
+        val intervalMs = Math.round(intervalSec * 1000.0)
+        val timeoutSec = node.optDouble("timeoutSec", 10.0)
+        require(timeoutSec.isFinite() && timeoutSec in 0.0..86400.0) { "最长检查时间需为 0～86400 秒" }
+        val timeoutMs = Math.round(timeoutSec * 1000.0)
+        return "__flowImageStreak(${quoted(path)}, $count, $intervalMs, $timeoutMs, { threshold: ${threshold(node)}${region(node)} })"
     }
 
     private fun multiImageEntries(node: JSONObject, templates: MutableSet<String>): String {

@@ -205,6 +205,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                     }
                     "image" -> ImageParams(node)
                     "imageNearCenter" -> ImageParams(node, nearCenter = true)
+                    "imageStreak" -> ImageStreakParams(node)
                     "text" -> TextParams(node)
                     "waitCondition" -> WaitConditionParams(node)
                     "waitImageAppear", "waitImageGone" -> {
@@ -222,6 +223,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                         }
                         ParamSection { FailureField(node, "onTimeout", "skip", label = "超时后", includeContinue = true) }
                     }
+                    "waitImageAppearGone" -> WaitImageAppearGoneParams(node)
                     "waitClick" -> WaitClickParams(node)
                     "multiImage" -> MultiImageParams(node)
                     "switchCase" -> ParamSection("命中分支") {
@@ -385,6 +387,44 @@ private fun FlowEditorActivity.NumberField(
         modifier = modifier,
         error = if (invalid && text.isNotBlank()) {
             "请输入 ${min ?: "不限"}～${max ?: "不限"} 的整数"
+        } else if (text.isBlank()) "不能为空" else null,
+        compact = true
+    )
+}
+
+@Composable
+private fun FlowEditorActivity.DecimalField(
+    node: JSONObject,
+    key: String,
+    label: String,
+    default: Double,
+    min: Double = 0.0,
+    max: Double? = null,
+    hint: String = "",
+    modifier: Modifier = Modifier
+) {
+    val current = FlowModuleCatalog.properties(node).optDouble(key, default)
+    var text by remember(node.optString("id"), key) {
+        mutableStateOf(FlowModuleCatalog.formatSeconds(current))
+    }
+    val parsed = text.trim().toDoubleOrNull()
+    val invalid = text.isBlank() || parsed == null || !parsed.isFinite() ||
+        parsed < min || (max != null && parsed > max)
+    DesignField(
+        label = label,
+        value = text,
+        onValueChange = { value ->
+            text = value
+            val number = value.trim().toDoubleOrNull()
+            if (number != null && number.isFinite() && number >= min && (max == null || number <= max)) {
+                mutate { FlowModuleCatalog.putProperty(node, key, number) }
+            }
+        },
+        hint = hint,
+        keyboardType = KeyboardType.Decimal,
+        modifier = modifier,
+        error = if (invalid && text.isNotBlank()) {
+            "请输入 ${FlowModuleCatalog.formatSeconds(min)}～${max?.let(FlowModuleCatalog::formatSeconds) ?: "不限"} 的数字"
         } else if (text.isBlank()) "不能为空" else null,
         compact = true
     )
@@ -690,6 +730,71 @@ private fun FlowEditorActivity.ImageParams(node: JSONObject, nearCenter: Boolean
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
             FailureField(node, "failure", "skip", label = "点击失败时")
         }
+    }
+}
+
+@Composable
+private fun FlowEditorActivity.ImageStreakParams(node: JSONObject) {
+    @Suppress("UNUSED_VARIABLE") val flowTick = LocalFlowVersion.current
+    val props = FlowModuleCatalog.properties(node)
+    ParamSection("识别内容") {
+        AssetField(node, "asset")
+        ThresholdField(node)
+        RegionField(node)
+    }
+    ParamSection("连续检测") {
+        NumberField(node, "count", "连续次数 n", 3, min = 1, max = 999)
+        FieldPair {
+            DecimalField(node, "intervalSec", "检测间隔 m（秒）", 1.0, min = 0.05, max = 3600.0,
+                modifier = Modifier.weight(1f))
+            DecimalField(node, "timeoutSec", "最长检查 x（秒）", 10.0, min = 0.0, max = 86400.0,
+                hint = "0 表示不限时", modifier = Modifier.weight(1f))
+        }
+        InfoNotice("按间隔 m 秒检测 n 次，全部看到才算命中；中途有一次没看到会重新从第 1 次计数，直到超过最长检查时间 x 秒。", compact = true)
+        RetryFields(node)
+    }
+    ParamSection("命中后") {
+        ChoiceRow(node, "onMatch", null, listOf("recognize" to "仅识别", "click" to "点击命中位置"), "recognize")
+        if (props.optString("onMatch", "recognize") == "click") {
+            FieldPair {
+                NumberField(node, "offsetX", "点击偏移 X", 0, min = -2000, max = 2000,
+                    allowNegative = true, modifier = Modifier.weight(1f))
+                NumberField(node, "offsetY", "点击偏移 Y", 0, min = -2000, max = 2000,
+                    allowNegative = true, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+    ParamSection {
+        FailureField(node, "onMiss", "continue", label = "超时未命中时", includeContinue = true)
+        if (props.optString("onMatch", "recognize") == "click") {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
+            FailureField(node, "failure", "skip", label = "点击失败时")
+        }
+    }
+}
+
+@Composable
+private fun FlowEditorActivity.WaitImageAppearGoneParams(node: JSONObject) {
+    ParamSection("识别内容") {
+        AssetField(node, "asset")
+        ThresholdField(node)
+        RegionField(node)
+    }
+    ParamSection("等待设置") {
+        FieldPair {
+            DecimalField(node, "appearTimeoutSec", "等待出现 n（秒）", 5.0, min = 0.05, max = 86400.0,
+                modifier = Modifier.weight(1f))
+            DecimalField(node, "goneTimeoutSec", "等待消失（秒）", 30.0, min = 0.0, max = 86400.0,
+                hint = "0 表示一直等", modifier = Modifier.weight(1f))
+        }
+        NumberField(node, "poll", "轮询间隔 ms", 300, min = 50)
+        InfoNotice("先在 n 秒内等待图片出现；出现后再持续检测，直到图片消失或超过消失等待时长。", compact = true)
+        RetryFields(node)
+    }
+    ParamSection {
+        FailureField(node, "onAppearTimeout", "skip", label = "未出现超时后", includeContinue = true)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
+        FailureField(node, "onGoneTimeout", "skip", label = "未消失超时后", includeContinue = true)
     }
 }
 

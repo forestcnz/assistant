@@ -281,7 +281,7 @@ class FlowDocument private constructor(private val root: JSONObject) {
                 val fields = FlowModuleCatalog.properties(node)
                 val firstKind = fields.optString("conditionKind", "image")
                 val secondKind = fields.optString("secondKind", "text")
-                if (type in setOf("image", "imageNearCenter", "waitImageAppear", "waitImageGone", "waitClick", "waitEvent", "switchCase")) {
+                if (type in setOf("image", "imageNearCenter", "imageStreak", "waitImageAppear", "waitImageGone", "waitImageAppearGone", "waitClick", "waitEvent", "switchCase")) {
                     visit(fields, "asset")
                 }
                 if (type == "multiImage" || type == "dialogClear") {
