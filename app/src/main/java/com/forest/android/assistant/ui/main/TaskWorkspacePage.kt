@@ -118,24 +118,33 @@ internal fun MainActivity.TaskWorkspace(runState: ScriptRunner.RunState) {
             }
         }
 
-        // 扩展主按钮：随全部任务 / 任务分组切换文案与动作。
-        ExtendedFloatingActionButton(
-            onClick = { if (groupsSelected) groupCreateSignal++ else showCreateDialog = true },
-            shape = RoundedCornerShape(16.dp),
-            containerColor = Color(AppPalette.PRIMARY),
+        // 精简胶囊主按钮：随全部任务 / 任务分组切换文案与动作。
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = Color(AppPalette.PRIMARY),
             contentColor = Color(AppPalette.ON_PRIMARY),
-            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp, pressedElevation = 8.dp),
+            shadowElevation = 4.dp,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 14.dp)
+                .padding(end = 16.dp, bottom = 12.dp)
         ) {
-            AppIcon(R.drawable.ic_add, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                if (groupsSelected) "新建分组" else "新建任务",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
-            )
+            Row(
+                Modifier
+                    .height(40.dp)
+                    .clickable { if (groupsSelected) groupCreateSignal++ else showCreateDialog = true }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                AppIcon(R.drawable.ic_add, null, Modifier.size(16.dp))
+                Text(
+                    if (groupsSelected) "新建分组" else "新建任务",
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -358,9 +367,8 @@ private fun MainActivity.TaskListSection(
                 EmptyState(
                     "还没有任务",
                     "点击右下角「新建任务」快速开始，或到「资源库」导入脚本与备份。",
-                    R.drawable.ic_nav_tasks,
-                    "创建第一个任务"
-                ) { showCreateDialog = true }
+                    R.drawable.ic_nav_tasks
+                )
             }
         } else if (displayedNames.isEmpty()) {
             item(key = "__filtered_empty__") {

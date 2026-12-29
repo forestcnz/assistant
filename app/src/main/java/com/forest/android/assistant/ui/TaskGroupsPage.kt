@@ -163,10 +163,9 @@ fun TaskGroupsPage(
                     item(key = "__empty__") {
                         EmptyState(
                             "还没有分组",
-                            "创建分组后，可添加任务并调整执行顺序。",
-                            R.drawable.ic_folder,
-                            "新建分组"
-                        ) { nameTarget = null; nameDialog = true }
+                            "点击右下角「新建分组」创建，创建后可添加任务并调整执行顺序。",
+                            R.drawable.ic_folder
+                        )
                     }
                 }
                 itemsIndexed(groups, key = { _, group -> group.id }) { _, group ->
