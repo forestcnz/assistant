@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.forest.android.assistant.core.engine.ScriptRunner
+import com.forest.android.assistant.core.floaty.FloatyManager
 import com.forest.android.assistant.core.task.TaskLoop
 import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.ui.AppBottomNavigation
@@ -20,7 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** 主界面骨架：悬浮药丸导航（工作台 / 资源库 / 日志 / 我的）、全局运行态灵动浮岛与全局弹层入口。 */
+/** 主界面骨架：悬浮药丸导航（工作台 / 资源库 / 日志 / 我的）、无悬浮权限时的应用内运行浮岛与全局弹层入口。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MainActivity.MainScreen() {
@@ -30,11 +31,15 @@ internal fun MainActivity.MainScreen() {
     val pageStates = rememberSaveableStateHolder()
     val updateState by appUpdate.state.collectAsState()
     val readyCount = listOf(a11yEnabled, overlayGranted, captureReady).count { it }
+    val activeTaskName = runState.taskName
+    // 有悬浮窗权限时统一由原生悬浮运行胶囊承载，避免与应用内浮岛同时出现。
+    val showInAppRunnerDock = runState.running && activeTaskName != null &&
+        !overlayGranted && !FloatyManager.isShowing()
     var elapsedSec by remember { mutableLongStateOf(0L) }
 
-    // 运行期每 500ms 同步一次有效耗时，暂停时冻结。
-    LaunchedEffect(runState.running, runState.paused, runState.taskName) {
-        if (!runState.running) {
+    // 仅在显示应用内运行浮岛时每 500ms 同步一次有效耗时，暂停时冻结。
+    LaunchedEffect(showInAppRunnerDock, runState.paused, activeTaskName) {
+        if (!showInAppRunnerDock) {
             elapsedSec = 0L
         } else {
             while (true) {
@@ -65,8 +70,7 @@ internal fun MainActivity.MainScreen() {
                     Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    val activeTaskName = runState.taskName
-                    if (runState.running && activeTaskName != null) {
+                    if (showInAppRunnerDock && activeTaskName != null) {
                         val progress = if (runState.queueTotal > 1) {
                             "${runState.queueIndex}/${runState.queueTotal}"
                         } else null

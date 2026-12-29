@@ -367,6 +367,7 @@ class MainActivity : ComponentActivity() {
                 assets.firstOrNull { it.file.name == image }?.let { loadAssetPreview(it) }
             }
         }
+        overlayGranted = FloatyManager.hasOverlayPermission(this)
         setContent {
             ScriptTheme {
                 var showStartup by rememberSaveable {
@@ -433,6 +434,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        overlayGranted = FloatyManager.hasOverlayPermission(this)
         taskMetadataVersion++
         // 悬浮窗默认开启：已授权则自动显示悬浮球；未授权则首次自动引导去授权
         autoEnableFloaty()
