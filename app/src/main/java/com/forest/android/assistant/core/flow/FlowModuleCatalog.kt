@@ -25,6 +25,7 @@ object FlowModuleCatalog {
     val all: List<Definition> = listOf(
         Definition("click", "click", null, "点击", "按坐标点击屏幕", Category.COMMON),
         Definition("swipe", "swipe", null, "滑动", "从起点滑到终点", Category.COMMON),
+        Definition("gesture", "gesture", null, "轨迹手势", "按轨迹点滑动", Category.COMMON),
         Definition("repeatClick", "repeatClick", null, "连续点击", "同一位置点击多次", Category.COMMON),
         Definition("wait", "wait", null, "等待", "停留指定时间", Category.COMMON),
         Definition("log", "log", null, "记录日志", "输出运行信息", Category.COMMON),
@@ -36,6 +37,7 @@ object FlowModuleCatalog {
         Definition("repeat:until", "repeat", "until", "直到满足", "满足条件后退出", Category.CONTROL, true),
         Definition("repeat:forever", "repeat", "forever", "持续循环", "直到跳出或停止", Category.CONTROL, true),
         Definition("condition", "condition", null, "条件分支", "如果 / 否则", Category.CONTROL, true),
+        Definition("imageSwitch", "imageSwitch", null, "图片分支", "按命中的图片分支", Category.CONTROL, true),
         Definition("anchor", "anchor", null, "锚点", "失败跳转的目标标记", Category.CONTROL),
         Definition("onError", "onError", null, "异常兜底", "出错时执行兜底步骤", Category.CONTROL, true),
         Definition("break", "break", null, "退出循环", "跳出最近一层循环", Category.CONTROL),
@@ -53,7 +55,10 @@ object FlowModuleCatalog {
         Definition("waitImageAppear", "waitImageAppear", null, "等待图片出现", "图片出现后继续", Category.SCREEN),
         Definition("waitImageGone", "waitImageGone", null, "等待图片消失", "图片消失后继续", Category.SCREEN),
         Definition("waitImageAppearGone", "waitImageAppearGone", null, "等图出现再消失", "先在限时内等图片出现，出现后再等它消失", Category.SCREEN),
-        Definition("multiImage", "multiImage", null, "多图匹配", "任一或全部命中", Category.SCREEN)
+        Definition("waitStable", "waitStable", null, "等待界面稳定", "画面停止变化后继续", Category.SCREEN),
+        Definition("multiImage", "multiImage", null, "多图匹配", "任一或全部命中", Category.SCREEN),
+        Definition("dialogClear", "dialogClear", null, "弹窗清理", "循环点掉一组弹窗", Category.SCREEN),
+        Definition("waitEvent", "waitEvent", null, "长等待", "固定时长或等图", Category.SCREEN)
     )
 
     val byKey: Map<String, Definition> = all.associateBy { it.key }
@@ -72,6 +77,12 @@ object FlowModuleCatalog {
         when (definition.type) {
             "click" -> props.put("x", 960).put("y", 540).put("duration", 50)
             "swipe" -> props.put("x", 960).put("y", 800).put("endX", 960).put("endY", 300).put("duration", 300)
+            "gesture" -> props.put(
+                "points",
+                JSONArray()
+                    .put(JSONArray().put(960).put(800))
+                    .put(JSONArray().put(960).put(300))
+            ).put("duration", 300)
             "repeatClick" -> props.put("x", 960).put("y", 540).put("count", 3)
                 .put("interval", 300).put("jitter", 0).put("duration", 50)
             "wait" -> props.put("duration", 1000)
@@ -87,6 +98,11 @@ object FlowModuleCatalog {
                     .put("combine", "single").put("click", false)
                     .put("offsetX", 0).put("offsetY", 0)
                 node.put("then", JSONArray())
+                node.put("else", JSONArray())
+            }
+            "imageSwitch" -> {
+                props.put("timeout", 5000).put("poll", 300).put("onMiss", "continue")
+                node.put("children", JSONArray().put(createSwitchCase()))
                 node.put("else", JSONArray())
             }
             "image", "imageNearCenter", "waitImageAppear", "waitImageGone" -> {
@@ -112,6 +128,11 @@ object FlowModuleCatalog {
                     .put("poll", 300)
                     .put("onAppearTimeout", "skip").put("onGoneTimeout", "skip")
             }
+            "waitStable" -> {
+                props.put("region", "").put("precision", "medium").put("diff", 0.02)
+                    .put("frames", 2).put("timeout", 10000).put("poll", 200)
+                    .put("onTimeout", "continue")
+            }
             "text" -> props.put("text", "").put("match", "contains")
                 .put("timeout", 5000).put("poll", 300)
                 .put("onMatch", "recognize").put("onMiss", "continue").put("region", "")
@@ -125,6 +146,18 @@ object FlowModuleCatalog {
                     .put("matchMode", "any").put("timeout", 5000).put("poll", 300)
                     .put("region", "").put("onMatch", "recognize").put("onMiss", "continue")
                     .put("offsetX", 0).put("offsetY", 0)
+            }
+            "dialogClear" -> {
+                props.put("images", JSONArray().put(JSONObject().put("asset", "").put("threshold", 0.9)))
+                    .put("poll", 200).put("emptyRounds", 3)
+                    .put("maxDuration", 0).put("maxClicks", 0)
+                    .put("afterClick", "wait").put("afterWait", 300)
+                    .put("clickFailure", "skip").put("onDone", "continue")
+            }
+            "waitEvent" -> {
+                props.put("mode", "duration").put("asset", "").put("threshold", 0.9).put("region", "")
+                    .put("duration", 60000).put("poll", 1000).put("heartbeat", 30000)
+                    .put("onTimeout", "continue")
             }
             "waitClick" -> {
                 props.put("asset", "").put("threshold", 0.9).put("region", "")
@@ -142,6 +175,23 @@ object FlowModuleCatalog {
         }
         return node
     }
+
+    /** 图片分支的单个命中项，与 Web 的 newSwitchCase() 默认字段保持一致。 */
+    fun createSwitchCase(): JSONObject = JSONObject()
+        .put("id", FlowDocument.newId())
+        .put("type", "switchCase")
+        .put("title", "命中分支")
+        .put("enabled", true)
+        .put(
+            "props",
+            JSONObject()
+                .put("asset", "")
+                .put("threshold", 0.9)
+                .put("region", "")
+                .put("click", false)
+                .put("failure", "skip")
+        )
+        .put("children", JSONArray())
 
     /** 兼容 Web 的 props 嵌套和旧数据的根字段。 */
     fun properties(node: JSONObject): JSONObject {
@@ -256,8 +306,17 @@ object FlowModuleCatalog {
             "break" -> "退出最近一层循环"
             "endRound" -> "完成当前整任务轮次"
             // 暂缓模块沿用 Web 摘要，保证只读查看时仍能辨认。
-            "waitStable" -> "画面稳定 · 最长 ${props.optInt("timeout", 10000)} ms"
-            "imageSwitch" -> "${node.optJSONArray("children")?.length() ?: 0} 个命中分支 · 超时 ${props.optInt("timeout", 5000)} ms"
+            "waitStable" -> {
+                val timeout = props.optInt("timeout", 10000)
+                if (timeout > 0) "画面稳定 · 最长 $timeout ms" else "画面稳定 · 一直等待"
+            }
+            "imageSwitch" -> {
+                val caseArray = node.optJSONArray("children")
+                val caseCount = (0 until (caseArray?.length() ?: 0)).count {
+                    caseArray?.optJSONObject(it)?.optString("type") == "switchCase"
+                }
+                "$caseCount 个命中分支 · 超时 ${props.optInt("timeout", 5000)} ms"
+            }
             "dialogClear" -> "${props.optJSONArray("images")?.length() ?: 0} 张弹窗图片 · 连续 ${props.optInt("emptyRounds", 3)} 轮无命中结束"
             "waitEvent" -> when (props.optString("mode", "duration")) {
                 "imageAppear" -> imageLabel(props.optString("asset")) + " · 出现后继续"
@@ -265,18 +324,58 @@ object FlowModuleCatalog {
                 "forever" -> "一直等待到停止"
                 else -> "等待 ${props.optInt("duration", 60000)} ms"
             }
-            "switchCase" -> imageLabel(props.optString("asset"))
+            "switchCase" -> imageLabel(props.optString("asset")) +
+                if (props.optBoolean("click", false)) " · 命中后点击" else ""
             else -> "App 暂不支持此模块"
         }
     }
 
     /** 原生编辑器当前完整支持的参数模块。 */
     fun supported(type: String): Boolean = type in setOf(
-        "click", "swipe", "wait", "log", "toastLog", "repeatClick", "sequence", "repeat", "condition",
-        "break", "continue", "endRound", "pause", "stop", "anchor", "onError",
+        "click", "swipe", "gesture", "wait", "log", "toastLog", "repeatClick", "sequence", "repeat", "condition",
+        "imageSwitch", "switchCase", "break", "continue", "endRound", "pause", "stop", "anchor", "onError",
         "image", "imageNearCenter", "imageStreak", "text", "waitCondition", "waitImageAppear", "waitImageGone",
-        "waitImageAppearGone", "waitClick", "multiImage"
+        "waitImageAppearGone", "waitStable", "waitClick", "multiImage", "dialogClear", "waitEvent"
     )
+
+    /** 格式化轨迹点数组为 "x1,y1; x2,y2"。 */
+    fun formatGesturePoints(points: JSONArray?): String {
+        if (points == null) return ""
+        return (0 until points.length()).mapNotNull { index ->
+            val point = points.optJSONArray(index) ?: return@mapNotNull null
+            if (point.length() < 2) return@mapNotNull null
+            "${point.optInt(0)},${point.optInt(1)}"
+        }.joinToString("; ")
+    }
+
+    /** 解析轨迹点文本；支持中英文分号/换行分隔点位，支持中英文逗号/空格分隔 X/Y。 */
+    fun parseGesturePoints(raw: String): JSONArray? {
+        val parts = raw.split(Regex("[;；\\n]+")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size !in 2..256) return null
+        val result = JSONArray()
+        for (part in parts) {
+            val values = part.split(Regex("[,，\\s]+")).filter { it.isNotEmpty() }.map { it.toDoubleOrNull() }
+            if (values.size < 2) return null
+            val rawX = values[0] ?: return null
+            val rawY = values[1] ?: return null
+            if (!rawX.isFinite() || !rawY.isFinite() || rawX < 0.0 || rawY < 0.0) return null
+            if (rawX > Int.MAX_VALUE || rawY > Int.MAX_VALUE) return null
+            val x = Math.round(rawX).toInt()
+            val y = Math.round(rawY).toInt()
+            if (x < 0 || y < 0) return null
+            result.put(JSONArray().put(x).put(y))
+        }
+        return result
+    }
+
+    /** 将 0..1 比例转为无浮点尾差的百分比文本（例如 0.02 -> "2"）。 */
+    fun formatPercent(fraction: Double): String {
+        if (!fraction.isFinite() || fraction <= 0.0) return "0"
+        return java.math.BigDecimal.valueOf(fraction)
+            .multiply(java.math.BigDecimal(100))
+            .stripTrailingZeros()
+            .toPlainString()
+    }
 
     /** 格式化秒数：整数去除小数点，小数去除尾零。 */
     fun formatSeconds(value: Double): String {

@@ -475,11 +475,61 @@ class FlowEditorActivity : ComponentActivity() {
             val node = document.find(target.nodeId)?.node ?: return@mutate
             val props = FlowModuleCatalog.editableProps(node)
             if (target.imageIndex >= 0) {
-                val images = props.optJSONArray("images") ?: JSONArray().also { props.put("images", it) }
+                val images = props.optJSONArray("images") ?: node.optJSONArray("images") ?: JSONArray()
                 while (images.length() <= target.imageIndex) images.put(JSONObject())
                 images.getJSONObject(target.imageIndex).put("asset", name)
+                FlowModuleCatalog.putProperty(node, "images", images)
             } else {
                 FlowModuleCatalog.putProperty(node, target.field, name)
+            }
+        }
+    }
+
+    /** 统计图片分支下的命中项数量。 */
+    internal fun switchCaseCount(document: FlowDocument, switchId: String): Int {
+        val children = document.find(switchId)?.node?.optJSONArray("children") ?: return 0
+        return (0 until children.length()).count { children.optJSONObject(it)?.optString("type") == "switchCase" }
+    }
+
+    /** 图片分支至少保留 1 个命中项；其他步骤均可删除。 */
+    internal fun canDeleteNode(document: FlowDocument, id: String): Boolean {
+        val location = document.find(id) ?: return false
+        if (location.node.optString("type") != "switchCase") return true
+        val parentId = location.parentId ?: return true
+        return switchCaseCount(document, parentId) > 1
+    }
+
+    /** 图片分支最多支持 20 个命中项；其他步骤均可复制。 */
+    internal fun canDuplicateNode(document: FlowDocument, id: String): Boolean {
+        val location = document.find(id) ?: return false
+        if (location.node.optString("type") != "switchCase") return true
+        val parentId = location.parentId ?: return true
+        return switchCaseCount(document, parentId) < 20
+    }
+
+    /** 在图片分支末尾新增一个命中项并打开其参数页。 */
+    internal fun addSwitchCase(switchId: String) {
+        if (ScriptRunner.state.value.running) {
+            toast("请先停止运行")
+            return
+        }
+        val doc = draft.document ?: return
+        if (switchCaseCount(doc, switchId) >= 20) {
+            toast("图片分支最多支持 20 个命中项")
+            return
+        }
+        var newId: String? = null
+        val added = mutate { document ->
+            val count = document.find(switchId)?.node?.optJSONArray("children")?.length() ?: 0
+            val item = FlowModuleCatalog.createSwitchCase()
+            document.insert(switchId, "children", count, item)
+            newId = item.optString("id")
+        }
+        if (added) {
+            expandPath(switchId)
+            newId?.let {
+                draft.editingId = it
+                draft.outlineFocusId = it
             }
         }
     }
@@ -766,6 +816,13 @@ class FlowEditorActivity : ComponentActivity() {
                                             } == true
                                             FlowInsertRow(row.target, row.depth, running, isDropTarget)
                                         }
+                                        is OutlineRow.AddSwitchCase -> {
+                                            val activeTarget = dropTarget
+                                            val isDropTarget = activeTarget?.let {
+                                                it.rowKey == row.key && it.indicator == FlowDropIndicator.INSERT
+                                            } == true
+                                            FlowAddSwitchCaseRow(row.switchId, row.caseCount, row.depth, running, isDropTarget)
+                                        }
                                     }
                                 }
                             }
@@ -828,7 +885,7 @@ class FlowEditorActivity : ComponentActivity() {
         val type = node.optString("type")
         val enabled = node.optBoolean("enabled", true)
         val container = type in setOf("sequence", "repeat", "condition", "onError", "imageSwitch")
-        val supported = FlowModuleCatalog.supported(type) || type == "switchCase"
+        val supported = FlowModuleCatalog.supported(type)
         val title = stepTitle(node)
         val summary = FlowModuleCatalog.summary(node)
         val childCount = countChildren(node)
@@ -1011,6 +1068,51 @@ class FlowEditorActivity : ComponentActivity() {
                     if (target.parentId == null) "添加步骤" else "添加步骤 · ${target.label}",
                     fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = Color(AppPalette.PRIMARY),
                     modifier = Modifier.padding(start = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun FlowAddSwitchCaseRow(
+        switchId: String,
+        caseCount: Int,
+        depth: Int,
+        running: Boolean,
+        isDropTarget: Boolean = false
+    ) {
+        val canAdd = !running && caseCount < 20
+        val outline = if (isDropTarget) Color(AppPalette.PRIMARY) else Color(AppPalette.OUTLINE_VARIANT)
+        val background = if (isDropTarget) Color(AppPalette.PRIMARY_CONTAINER) else Color.White.copy(alpha = .55f)
+        Row(Modifier.fillMaxWidth().padding(start = (depth * 14 + 22).dp)) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 31.dp)
+                    .background(background, RoundedCornerShape(10.dp))
+                    .drawBehind {
+                        drawRoundRect(
+                            color = outline,
+                            cornerRadius = CornerRadius(10.dp.toPx()),
+                            style = Stroke(
+                                width = if (isDropTarget) 2.dp.toPx() else 1.dp.toPx(),
+                                pathEffect = if (isDropTarget) null
+                                else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                            )
+                        )
+                    }
+                    .alpha(if (caseCount >= 20) .55f else 1f)
+                    .clickable(enabled = canAdd) { addSwitchCase(switchId) }
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppIcon(R.drawable.ic_add, modifier = Modifier.size(12.dp))
+                Text(
+                    if (caseCount >= 20) "命中分支已达上限（20）" else "添加命中分支",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (caseCount >= 20) MaterialTheme.colorScheme.onSurfaceVariant else Color(AppPalette.PRIMARY),
+                    modifier = Modifier.padding(start = 5.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1353,7 +1455,7 @@ class FlowEditorActivity : ComponentActivity() {
                     if (mutate { it.move(id, 1) }) draft.actionId = null
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                FlowActionRow("复制步骤", R.drawable.ic_edit, enabled = !running) {
+                FlowActionRow("复制步骤", R.drawable.ic_edit, enabled = !running && canDuplicateNode(document, id)) {
                     val copy = document.duplicate(id)
                     if (copy != null) {
                         draft.dirty = true
@@ -1365,23 +1467,29 @@ class FlowEditorActivity : ComponentActivity() {
                         draft.outlineFocusId = copyId
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                FlowActionRow("移动到容器", R.drawable.ic_folder, enabled = !running) {
-                    draft.actionId = null
-                    draft.moveId = id
-                }
                 if (type != "switchCase") {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    FlowActionRow("移动到容器", R.drawable.ic_folder, enabled = !running) {
+                        draft.actionId = null
+                        draft.moveId = id
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     FlowActionRow("保存为模板", R.drawable.ic_flow, enabled = !running) {
                         draft.actionId = null
                         draft.templateSaveError = null
                         draft.templateSaveNodeId = id
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    FlowActionRow("删除步骤", R.drawable.ic_stop, enabled = !running, danger = true) {
-                        draft.actionId = null
-                        draft.deleteId = id
-                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val canDelete = canDeleteNode(document, id)
+                FlowActionRow(
+                    if (type == "switchCase") "删除命中分支" else "删除步骤",
+                    R.drawable.ic_stop,
+                    enabled = !running && canDelete,
+                    danger = true
+                ) {
+                    draft.actionId = null
+                    draft.deleteId = id
                 }
             }
         }
@@ -1409,7 +1517,9 @@ class FlowEditorActivity : ComponentActivity() {
     @Composable
     private fun MoveNodeSheet(id: String, running: Boolean) {
         val document = draft.document ?: return
-        val targets = remember(draft.version) { document.containerTargets(id) }
+        val targets = remember(draft.version, id) {
+            document.containerTargets(id).filter { document.canMoveTo(id, it.parentId, it.slot) }
+        }
         ModalBottomSheet(
             onDismissRequest = { draft.moveId = null },
             containerColor = MaterialTheme.colorScheme.background,
@@ -1457,7 +1567,7 @@ class FlowEditorActivity : ComponentActivity() {
             confirmLabel = "删除",
             onDismiss = { draft.deleteId = null },
             onConfirm = {
-                if (mutate { it.remove(id) }) {
+                if (canDeleteNode(document, id) && mutate { it.remove(id) }) {
                     // 删除后清理已不存在的折叠记录，避免 ID 集合越积越多。
                     draft.collapsedIds = draft.collapsedIds
                         .filter { collapsedId -> draft.document?.find(collapsedId) != null }
@@ -1738,7 +1848,12 @@ class FlowEditorActivity : ComponentActivity() {
     internal fun stepTitle(node: JSONObject): String {
         val base = FlowModuleCatalog.displayName(node)
         val custom = node.optString("title").trim()
-        return if (custom.isBlank() || custom == base || custom == node.optString("type")) base else "$base · $custom"
+        return if (
+            custom.isBlank() ||
+            custom == base ||
+            custom == node.optString("type") ||
+            (node.optString("type") == "switchCase" && custom == "命中分支")
+        ) base else "$base · $custom"
     }
 
     private fun countChildren(node: JSONObject): Int {
@@ -1772,6 +1887,10 @@ class FlowEditorActivity : ComponentActivity() {
         data class Insert(val target: FlowInsertTarget, val depth: Int) : OutlineRow {
             // 同一容器现在有开头和末尾两个入口，key 必须带上索引避免重复。
             override val key: String = "insert:${target.parentId}:${target.slot}:${target.index}"
+        }
+
+        data class AddSwitchCase(val switchId: String, val caseCount: Int, val depth: Int) : OutlineRow {
+            override val key: String = "addCase:$switchId"
         }
     }
 
@@ -1820,6 +1939,10 @@ class FlowEditorActivity : ComponentActivity() {
             }
             is OutlineRow.Insert -> FlowDropTarget(
                 row.target.parentId, row.target.slot, row.target.index, row.target.label,
+                row.key, FlowDropIndicator.INSERT
+            )
+            is OutlineRow.AddSwitchCase -> FlowDropTarget(
+                row.switchId, "children", row.caseCount, "图片分支末尾",
                 row.key, FlowDropIndicator.INSERT
             )
             is OutlineRow.Branch -> {
@@ -1897,6 +2020,7 @@ class FlowEditorActivity : ComponentActivity() {
                             // 命中项本身是 switchCase，不能直接插入普通模块；进入每个命中分支后再提供入口。
                             val cases = node.optJSONArray("children") ?: JSONArray()
                             walk(cases, id, "children", depth + 1)
+                            rows += OutlineRow.AddSwitchCase(id, cases.length(), depth + 1)
                             val fallback = node.optJSONArray("else") ?: JSONArray()
                             val elseStart = FlowInsertTarget(id, "else", 0, "「都不命中」分支开头")
                             rows += OutlineRow.Branch("branch:$id:else", "都不命中", depth + 1, elseStart)
@@ -1925,7 +2049,7 @@ class FlowEditorActivity : ComponentActivity() {
 /** 模块图标映射；只做视觉分类，不参与流程语义。 */
 internal fun flowIcon(type: String): Int = when (type) {
     "click", "repeatClick" -> R.drawable.ic_click
-    "swipe" -> R.drawable.ic_swipe
+    "swipe", "gesture" -> R.drawable.ic_swipe
     "wait", "waitCondition", "waitImageAppear", "waitImageGone", "waitImageAppearGone", "waitClick", "waitStable", "waitEvent" -> R.drawable.ic_clock
     "log", "toastLog" -> R.drawable.ic_tool_log
     "sequence" -> R.drawable.ic_sequence

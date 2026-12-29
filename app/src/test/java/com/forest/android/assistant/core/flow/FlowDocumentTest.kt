@@ -290,4 +290,105 @@ class FlowDocumentTest {
         assertEquals(setOf("target.png", "loading.png"), document.imageNames())
         document.validate()
     }
+
+    @Test
+    fun allWebModulesAreSupportedSummarizeAndCompile() {
+        listOf("gesture", "imageSwitch", "switchCase", "waitStable", "dialogClear", "waitEvent").forEach { type ->
+            assertTrue("$type should be supported", FlowModuleCatalog.supported(type))
+        }
+        assertFalse(FlowModuleCatalog.supported("futureModule"))
+
+        val gesture = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("gesture"))
+        assertEquals("2 个轨迹点 · 300 ms", FlowModuleCatalog.summary(gesture))
+
+        val imageSwitch = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("imageSwitch"))
+        val firstCase = imageSwitch.getJSONArray("children").getJSONObject(0)
+        FlowModuleCatalog.putProperty(firstCase, "asset", "a.png")
+        FlowModuleCatalog.putProperty(firstCase, "click", true)
+        assertEquals("a.png · 命中后点击", FlowModuleCatalog.summary(firstCase))
+        val secondCase = FlowModuleCatalog.createSwitchCase()
+        FlowModuleCatalog.putProperty(secondCase, "asset", "b.png")
+        imageSwitch.getJSONArray("children").put(secondCase)
+        assertEquals("2 个命中分支 · 超时 5000 ms", FlowModuleCatalog.summary(imageSwitch))
+
+        val waitStable = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("waitStable"))
+        assertEquals("画面稳定 · 最长 10000 ms", FlowModuleCatalog.summary(waitStable))
+        FlowModuleCatalog.putProperty(waitStable, "timeout", 0)
+        assertEquals("画面稳定 · 一直等待", FlowModuleCatalog.summary(waitStable))
+
+        val dialogClear = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("dialogClear"))
+        val dialogImages = FlowModuleCatalog.editableProps(dialogClear).getJSONArray("images")
+        dialogImages.getJSONObject(0).put("asset", "close.png")
+        assertEquals("1 张弹窗图片 · 连续 3 轮无命中结束", FlowModuleCatalog.summary(dialogClear))
+        dialogImages.put(JSONObject().put("asset", "ok.png").put("threshold", 0.9))
+        assertEquals("2 张弹窗图片 · 连续 3 轮无命中结束", FlowModuleCatalog.summary(dialogClear))
+
+        val waitEventDuration = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("waitEvent"))
+        assertEquals("等待 60000 ms", FlowModuleCatalog.summary(waitEventDuration))
+
+        val waitEventImage = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("waitEvent"))
+        FlowModuleCatalog.putProperty(waitEventImage, "mode", "imageAppear")
+        FlowModuleCatalog.putProperty(waitEventImage, "asset", "ready.png")
+        assertEquals("ready.png · 出现后继续", FlowModuleCatalog.summary(waitEventImage))
+
+        val waitEventForever = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("waitEvent"))
+        FlowModuleCatalog.putProperty(waitEventForever, "mode", "forever")
+        assertEquals("一直等待到停止", FlowModuleCatalog.summary(waitEventForever))
+
+        val doc = FlowDocument.parse(document(gesture, imageSwitch, waitStable, dialogClear, waitEventDuration, waitEventImage, waitEventForever))
+        assertEquals(setOf("a.png", "b.png", "close.png", "ok.png", "ready.png"), doc.imageNames())
+        doc.validate()
+        val compiled = FlowCompiler.compile(doc.json)
+        assertTrue(compiled.contains("gesture(300, [960, 800], [960, 300])"))
+        assertTrue(compiled.contains("__flowSwitch("))
+        assertTrue(compiled.contains("__flowWaitStable("))
+        assertTrue(compiled.contains("__flowDialogClear("))
+        assertTrue(compiled.contains("__flowWaitEvent("))
+    }
+
+    @Test
+    fun gesturePointsAndPercentHelpersValidateAndFormat() {
+        val parsed = FlowModuleCatalog.parseGesturePoints("960,800; 960,300")
+        assertNotNull(parsed)
+        assertEquals("960,800; 960,300", FlowModuleCatalog.formatGesturePoints(parsed))
+
+        val chinese = FlowModuleCatalog.parseGesturePoints("100，200；\n300 400")
+        assertNotNull(chinese)
+        assertEquals("100,200; 300,400", FlowModuleCatalog.formatGesturePoints(chinese))
+
+        assertTrue(FlowModuleCatalog.parseGesturePoints("") == null)
+        assertTrue(FlowModuleCatalog.parseGesturePoints("100,200") == null)
+        assertTrue(FlowModuleCatalog.parseGesturePoints("100,200; -1,50") == null)
+        assertTrue(FlowModuleCatalog.parseGesturePoints("100,200; abc,def") == null)
+        val tooMany = (0..256).joinToString("; ") { "$it,$it" }
+        assertTrue(FlowModuleCatalog.parseGesturePoints(tooMany) == null)
+
+        assertEquals("2", FlowModuleCatalog.formatPercent(0.02))
+        assertEquals("0.5", FlowModuleCatalog.formatPercent(0.005))
+        assertEquals("14", FlowModuleCatalog.formatPercent(0.14))
+        assertEquals("0", FlowModuleCatalog.formatPercent(0.0))
+    }
+
+    @Test
+    fun imageSwitchAndSwitchCaseEnforceInsertAndTargetRules() {
+        val imageSwitch = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("imageSwitch"))
+        val swId = imageSwitch.getString("id")
+        val caseNode = imageSwitch.getJSONArray("children").getJSONObject(0)
+        val caseId = caseNode.getString("id")
+        FlowModuleCatalog.putProperty(caseNode, "asset", "btn.png")
+        val doc = FlowDocument.parse(document(imageSwitch))
+
+        assertTrue(doc.canInsert("switchCase", swId, "children"))
+        assertFalse(doc.canInsert("click", swId, "children"))
+        assertTrue(doc.canInsert("click", swId, "else"))
+        assertTrue(doc.canInsert("click", caseId, "children"))
+
+        val defaultTargets = doc.containerTargets()
+        assertTrue(defaultTargets.any { it.parentId == caseId && it.slot == "children" && it.label == "命中分支 - btn.png开头" })
+        assertFalse(defaultTargets.any { it.label.contains("「命中分支」") })
+
+        doc.setTitle(caseId, "关闭按钮")
+        val renamedTargets = doc.containerTargets()
+        assertTrue(renamedTargets.any { it.parentId == caseId && it.slot == "children" && it.label == "命中分支 - btn.png「关闭按钮」开头" })
+    }
 }

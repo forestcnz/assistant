@@ -93,7 +93,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
             } else {
             ParamHeader(node, running)
             val type = node.optString("type")
-            if (!FlowModuleCatalog.supported(type) && type != "switchCase") {
+            if (!FlowModuleCatalog.supported(type)) {
                 UnsupportedModuleCard(node)
             } else {
                 when (type) {
@@ -123,6 +123,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                         RetrySection(node)
                         ParamSection { FailureField(node, "failure", "skip", label = "操作失败时") }
                     }
+                    "gesture" -> GestureParams(node)
                     "repeatClick" -> {
                         ParamSection("点击位置") {
                             FieldPair {
@@ -167,6 +168,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                                 fontSize = 10.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                    "imageSwitch" -> ImageSwitchParams(node)
                     "break", "continue" -> ParamSection("循环控制") {
                         InfoNotice(
                             if (type == "break") "跳出最近一层循环，继续执行循环之后的步骤。"
@@ -224,13 +226,12 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                         ParamSection { FailureField(node, "onTimeout", "skip", label = "超时后", includeContinue = true) }
                     }
                     "waitImageAppearGone" -> WaitImageAppearGoneParams(node)
+                    "waitStable" -> WaitStableParams(node)
                     "waitClick" -> WaitClickParams(node)
                     "multiImage" -> MultiImageParams(node)
-                    "switchCase" -> ParamSection("命中分支") {
-                        InfoNotice("这是图片分支内部的命中项，由 Web 编辑器管理；在 App 内只读展示。", warning = true, compact = true)
-                        AssetField(node, "asset")
-                        ThresholdField(node)
-                    }
+                    "dialogClear" -> DialogClearParams(node)
+                    "waitEvent" -> WaitEventParams(node)
+                    "switchCase" -> SwitchCaseParams(node)
                 }
             }
             }
@@ -246,12 +247,21 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                     Text("保存为模板", color = Color(AppPalette.PRIMARY), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
+            val nodeType = node.optString("type")
+            val canDelete = canDeleteNode(document, id)
             TextButton(
                 onClick = { draft.deleteId = id },
-                enabled = !running,
+                enabled = !running && canDelete,
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
             ) {
-                Text("删除此步骤", color = Color(AppPalette.ERROR), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (nodeType == "switchCase") {
+                        if (canDelete) "删除命中分支" else "至少保留 1 个命中分支"
+                    } else "删除此步骤",
+                    color = if (!running && canDelete) Color(AppPalette.ERROR) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -566,8 +576,44 @@ private fun FlowEditorActivity.ThresholdField(node: JSONObject, key: String = "t
 }
 
 @Composable
-private fun FlowEditorActivity.RegionField(node: JSONObject) {
-    TextField(node, "region", "识别区域 [X,Y,宽,高]", "留空表示全屏；示例 [0,0,1080,1920]")
+private fun FlowEditorActivity.RegionField(node: JSONObject, label: String = "识别区域 [X,Y,宽,高]") {
+    TextField(node, "region", label, "留空表示全屏；示例 [0,0,1080,1920]")
+}
+
+@Composable
+private fun FlowEditorActivity.PercentField(
+    node: JSONObject,
+    key: String,
+    label: String,
+    default: Double,
+    hint: String = "",
+    modifier: Modifier = Modifier
+) {
+    val current = FlowModuleCatalog.properties(node).optDouble(key, default).coerceIn(0.0, 1.0)
+    var text by remember(node.optString("id"), key) {
+        mutableStateOf(FlowModuleCatalog.formatPercent(current))
+    }
+    val parsed = text.trim().toDoubleOrNull()
+    val invalid = text.isBlank() || parsed == null || !parsed.isFinite() || parsed < 0.0 || parsed > 100.0
+    DesignField(
+        label = label,
+        value = text,
+        onValueChange = { value ->
+            text = value
+            val number = value.trim().toDoubleOrNull()
+            if (number != null && number.isFinite() && number >= 0.0 && number <= 100.0) {
+                val fraction = java.math.BigDecimal.valueOf(number)
+                    .divide(java.math.BigDecimal(100))
+                    .toDouble()
+                mutate { FlowModuleCatalog.putProperty(node, key, fraction) }
+            }
+        },
+        hint = hint,
+        keyboardType = KeyboardType.Decimal,
+        modifier = modifier,
+        error = if (invalid && text.isNotBlank()) "请输入 0～100 的百分比" else if (text.isBlank()) "不能为空" else null,
+        compact = true
+    )
 }
 
 @Composable
@@ -926,30 +972,41 @@ private fun FlowEditorActivity.MultiImageParams(node: JSONObject) {
 }
 
 @Composable
-private fun FlowEditorActivity.MultiImageEditor(node: JSONObject) {
+private fun FlowEditorActivity.MultiImageEditor(
+    node: JSONObject,
+    sectionLabel: String = "匹配图片",
+    itemPrefix: String = "图片",
+    addLabel: String = "添加匹配图片",
+    note: String = "多图匹配需要 1～20 张图片；每张图片的阈值可以单独设置。"
+) {
     @Suppress("UNUSED_VARIABLE")
     val version = draft.version
     val props = FlowModuleCatalog.editableProps(node)
-    val images = props.optJSONArray("images") ?: JSONArray().also { props.put("images", it) }
+    val images = props.optJSONArray("images")
+        ?: node.optJSONArray("images")
+        ?: JSONArray().also { FlowModuleCatalog.putProperty(node, "images", it) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text("匹配图片", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(sectionLabel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         for (index in 0 until images.length()) {
             val entry = images.optJSONObject(index) ?: continue
             Column(Modifier.fillMaxWidth().background(Color(AppPalette.SURFACE_CONTAINER_LOW), RoundedCornerShape(11.dp))
                 .padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("图片 ${index + 1}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                    Text("$itemPrefix ${index + 1}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f))
                     TextButton(onClick = {
                         mutate {
-                            if (images.length() > 1) images.remove(index)
+                            if (images.length() > 1) {
+                                images.remove(index)
+                                FlowModuleCatalog.putProperty(node, "images", images)
+                            }
                         }
                     }, enabled = images.length() > 1) {
                         Text("移除", fontSize = 9.sp, color = Color(AppPalette.ERROR))
                     }
                 }
                 AssetRow(entry.optString("asset")) {
-                    openImagePicker(FlowImageTarget(node.optString("id"), "images", index, "匹配图片 ${index + 1}"))
+                    openImagePicker(FlowImageTarget(node.optString("id"), "images", index, "$itemPrefix ${index + 1}"))
                 }
                 val threshold = entry.optDouble("threshold", 0.9).coerceIn(0.0, 1.0).toFloat()
                 var local by remember(node.optString("id"), index, images.length()) { mutableStateOf(threshold) }
@@ -960,7 +1017,10 @@ private fun FlowEditorActivity.MultiImageEditor(node: JSONObject) {
                         onValueChange = { next ->
                             local = next
                             val rounded = (next * 100).roundToInt() / 100.0
-                            mutate { entry.put("threshold", rounded) }
+                            mutate {
+                                entry.put("threshold", rounded)
+                                FlowModuleCatalog.putProperty(node, "images", images)
+                            }
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -969,17 +1029,301 @@ private fun FlowEditorActivity.MultiImageEditor(node: JSONObject) {
                 }
             }
         }
-        TextButton(onClick = {
-            mutate {
-                val current = FlowModuleCatalog.editableProps(node).optJSONArray("images") ?: JSONArray()
-                current.put(JSONObject().put("asset", "").put("threshold", 0.9))
-                FlowModuleCatalog.putProperty(node, "images", current)
-            }
-        }) {
+        TextButton(
+            onClick = {
+                mutate {
+                    val current = FlowModuleCatalog.editableProps(node).optJSONArray("images")
+                        ?: node.optJSONArray("images")
+                        ?: JSONArray()
+                    if (current.length() < 20) {
+                        current.put(JSONObject().put("asset", "").put("threshold", 0.9))
+                        FlowModuleCatalog.putProperty(node, "images", current)
+                    }
+                }
+            },
+            enabled = images.length() < 20
+        ) {
             AppIcon(R.drawable.ic_add, modifier = Modifier.size(14.dp))
-            Text("添加匹配图片", fontSize = 10.sp, modifier = Modifier.padding(start = 4.dp))
+            Text(addLabel, fontSize = 10.sp, modifier = Modifier.padding(start = 4.dp))
         }
-        InfoNotice("多图匹配需要 1～20 张图片；每张图片的阈值可以单独设置。", compact = true)
+        InfoNotice(note, compact = true)
+    }
+}
+
+@Composable
+private fun FlowEditorActivity.GestureParams(node: JSONObject) {
+    val nodeId = node.optString("id")
+    var pointsText by remember(nodeId) {
+        mutableStateOf(FlowModuleCatalog.formatGesturePoints(FlowModuleCatalog.properties(node).optJSONArray("points")))
+    }
+    val parsedPoints = FlowModuleCatalog.parseGesturePoints(pointsText)
+    ParamSection("轨迹与时长") {
+        NumberField(node, "duration", "手势时长 ms", 300, min = 1, max = 60000)
+        DesignField(
+            label = "轨迹点（x,y；用分号或换行分隔）",
+            value = pointsText,
+            onValueChange = { value ->
+                pointsText = value
+                val parsed = FlowModuleCatalog.parseGesturePoints(value)
+                if (parsed != null) {
+                    mutate { FlowModuleCatalog.putProperty(node, "points", parsed) }
+                }
+            },
+            hint = "当前共 ${parsedPoints?.length() ?: 0} 个轨迹点；录制生成的多段手势也可直接在此查看或微调",
+            error = if (parsedPoints == null) {
+                "至少需要 2 个非负 x,y 坐标（最多 256 个），例如：960,800; 960,300"
+            } else null,
+            compact = true,
+            singleLine = false,
+            maxLines = 5
+        )
+    }
+    RetrySection(node)
+    ParamSection { FailureField(node, "failure", "skip", label = "操作失败时") }
+}
+
+@Composable
+private fun FlowEditorActivity.ImageSwitchParams(node: JSONObject) {
+    @Suppress("UNUSED_VARIABLE") val flowTick = LocalFlowVersion.current
+    val children = node.optJSONArray("children") ?: JSONArray()
+    val cases = (0 until children.length()).mapNotNull { index ->
+        children.optJSONObject(index)?.takeIf { it.optString("type") == "switchCase" }
+    }
+    ParamSection("等待与重试") {
+        FieldPair {
+            NumberField(node, "timeout", "最长等待 ms", 5000, min = 0,
+                hint = "0 表示一直等待", modifier = Modifier.weight(1f))
+            NumberField(node, "poll", "轮询间隔 ms", 300, min = 50, modifier = Modifier.weight(1f))
+        }
+        RetryFields(node)
+    }
+    ParamSection("命中分支") {
+        cases.forEachIndexed { index, caseNode ->
+            val caseId = caseNode.optString("id")
+            val caseProps = FlowModuleCatalog.properties(caseNode)
+            val stepCount = caseNode.optJSONArray("children")?.length() ?: 0
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(Color(AppPalette.SURFACE_CONTAINER_LOW), RoundedCornerShape(11.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("命中 ${index + 1}", fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f))
+                    Text("$stepCount 个步骤", fontSize = 8.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 4.dp))
+                    TextButton(
+                        onClick = {
+                            mutate {
+                                val currentChildren = node.optJSONArray("children") ?: return@mutate
+                                val currentCount = (0 until currentChildren.length()).count {
+                                    currentChildren.optJSONObject(it)?.optString("type") == "switchCase"
+                                }
+                                if (currentCount <= 1) return@mutate
+                                val removeIndex = (0 until currentChildren.length()).firstOrNull {
+                                    currentChildren.optJSONObject(it)?.optString("id") == caseId
+                                }
+                                if (removeIndex != null) currentChildren.remove(removeIndex)
+                            }
+                        },
+                        enabled = cases.size > 1
+                    ) {
+                        Text("移除", fontSize = 9.sp, color = Color(AppPalette.ERROR))
+                    }
+                }
+                AssetRow(caseProps.optString("asset")) {
+                    openImagePicker(FlowImageTarget(caseId, "asset", label = "命中图片 ${index + 1}"))
+                }
+                ThresholdField(caseNode)
+                RegionField(caseNode)
+                BoolRow(caseNode, "click", "命中后点击", false)
+                if (caseProps.optBoolean("click", false)) {
+                    ChoiceRow(
+                        caseNode, "failure", "点击失败时",
+                        listOf("skip" to "记录跳过", "stop" to "停止报错", "pause" to "暂停后继续"),
+                        "skip"
+                    )
+                }
+            }
+        }
+        TextButton(
+            onClick = {
+                mutate {
+                    val current = node.optJSONArray("children") ?: JSONArray().also { node.put("children", it) }
+                    val currentCount = (0 until current.length()).count {
+                        current.optJSONObject(it)?.optString("type") == "switchCase"
+                    }
+                    if (currentCount < 20) {
+                        current.put(FlowModuleCatalog.createSwitchCase())
+                        expandPath(node.optString("id"))
+                    }
+                }
+            },
+            enabled = cases.size < 20
+        ) {
+            AppIcon(R.drawable.ic_add, modifier = Modifier.size(14.dp))
+            Text("添加命中分支", fontSize = 10.sp, modifier = Modifier.padding(start = 4.dp))
+        }
+        InfoNotice("图片分支需要 1～20 个命中项；返回大纲后可在每个命中分支和「都不命中」下添加子步骤。", compact = true)
+    }
+    ParamSection("都不命中时") {
+        FailureField(node, "onMiss", "continue", label = "都不命中时", includeContinue = true)
+        InfoNotice("未命中任何分支时，会先执行「都不命中」分支内的步骤，再按上面的方式继续或报错。", compact = true)
+    }
+}
+
+@Composable
+private fun FlowEditorActivity.SwitchCaseParams(node: JSONObject) {
+    @Suppress("UNUSED_VARIABLE") val flowTick = LocalFlowVersion.current
+    val props = FlowModuleCatalog.properties(node)
+    ParamSection("识别内容") {
+        AssetField(node, "asset", "命中图片")
+        ThresholdField(node)
+        RegionField(node)
+    }
+    ParamSection("命中后") {
+        BoolRow(node, "click", "命中后点击", false)
+        if (props.optBoolean("click", false)) {
+            ChoiceRow(
+                node, "failure", "点击失败时",
+                listOf("skip" to "记录跳过", "stop" to "停止报错", "pause" to "暂停后继续"),
+                "skip"
+            )
+        }
+    }
+    ParamSection("分支步骤") {
+        val count = node.optJSONArray("children")?.length() ?: 0
+        Text(
+            "当前分支有 $count 个直接步骤。返回大纲后可在该命中分支内继续添加或调整步骤。",
+            fontSize = 10.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun FlowEditorActivity.WaitStableParams(node: JSONObject) {
+    ParamSection("检测设置") {
+        RegionField(node, "检测区域 [X,Y,宽,高]")
+        ChoiceRow(
+            node, "precision", "采样精度",
+            listOf("low" to "低", "medium" to "中", "high" to "高"),
+            "medium"
+        )
+        PercentField(
+            node, "diff", "变化阈值 %", 0.02,
+            hint = "相邻帧像素变化比例不超过此值视为稳定，范围 0～100%"
+        )
+        FieldPair {
+            NumberField(node, "frames", "连续稳定帧数", 2, min = 1, max = 10, modifier = Modifier.weight(1f))
+            NumberField(node, "poll", "检查间隔 ms", 200, min = 50, modifier = Modifier.weight(1f))
+        }
+    }
+    ParamSection("等待与重试") {
+        NumberField(node, "timeout", "最长等待 ms", 10000, min = 0, hint = "0 表示一直等到手动停止")
+        RetryFields(node)
+    }
+    ParamSection("超时后") {
+        FailureField(node, "onTimeout", "continue", label = "超时后", includeContinue = true)
+    }
+}
+
+@Composable
+private fun FlowEditorActivity.DialogClearParams(node: JSONObject) {
+    ParamSection("弹窗图片") {
+        MultiImageEditor(
+            node,
+            sectionLabel = "弹窗图片",
+            itemPrefix = "弹窗",
+            addLabel = "添加弹窗图片",
+            note = "弹窗清理需要 1～20 张图片；按顺序识别并点击命中项，每张图片阈值可单独设置。"
+        )
+    }
+    ParamSection("清理策略") {
+        FieldPair {
+            NumberField(node, "poll", "单轮间隔 ms", 200, min = 50, modifier = Modifier.weight(1f))
+            NumberField(node, "emptyRounds", "连续无命中轮数", 3, min = 1, max = 20, modifier = Modifier.weight(1f))
+        }
+        FieldPair {
+            NumberField(node, "maxDuration", "最长运行 ms", 0, min = 0, hint = "0 表示不限", modifier = Modifier.weight(1f))
+            NumberField(node, "maxClicks", "点击上限", 0, min = 0, hint = "0 表示不限", modifier = Modifier.weight(1f))
+        }
+        ChoiceRow(
+            node, "afterClick", "每次点击后",
+            listOf("wait" to "固定时长", "stable" to "等界面稳定"),
+            "wait"
+        )
+        NumberField(node, "afterWait", "点击后等待 ms", 300, min = 0)
+    }
+    ParamSection("异常与结束") {
+        ChoiceRow(
+            node, "clickFailure", "点击失败时",
+            listOf("skip" to "跳过继续", "stop" to "停止报错", "pause" to "暂停后继续"),
+            "skip"
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 2.dp))
+        ChoiceRow(
+            node, "onDone", "清理结束后",
+            listOf("continue" to "继续下一步", "stop" to "停止任务"),
+            "continue"
+        )
+    }
+}
+
+@Composable
+private fun FlowEditorActivity.WaitEventParams(node: JSONObject) {
+    @Suppress("UNUSED_VARIABLE") val flowTick = LocalFlowVersion.current
+    val props = FlowModuleCatalog.properties(node)
+    val mode = props.optString("mode", "duration")
+    val waitingImage = mode == "imageAppear" || mode == "imageGone"
+    ParamSection("等待方式") {
+        ChoiceRow(
+            node, "mode", null,
+            listOf(
+                "duration" to "固定时长",
+                "imageAppear" to "直到图片出现",
+                "imageGone" to "直到图片消失",
+                "forever" to "一直等待"
+            ),
+            "duration"
+        )
+        if (waitingImage) {
+            AssetField(node, "asset")
+            ThresholdField(node)
+            RegionField(node)
+        }
+    }
+    ParamSection("时长与心跳") {
+        if (mode != "forever") {
+            NumberField(
+                node, "duration",
+                if (mode == "duration") "等待时长 ms" else "最长等待 ms",
+                60000,
+                min = if (mode == "duration") 50 else 0,
+                max = 86_400_000,
+                hint = if (mode == "duration") "50 ms～24 小时" else "0 表示一直等到条件满足，最长 24 小时"
+            )
+        }
+        FieldPair {
+            NumberField(node, "poll", "检查间隔 ms", 1000, min = 100, modifier = Modifier.weight(1f))
+            NumberField(node, "heartbeat", "心跳间隔 ms", 30000, min = 0, max = 600_000,
+                hint = "0 表示不输出", modifier = Modifier.weight(1f))
+        }
+        InfoNotice(
+            when (mode) {
+                "duration" -> "按检查间隔分段等待，并按时输出心跳日志。"
+                "forever" -> "持续等待直到手动停止任务；心跳间隔填 0 表示不输出日志。"
+                else -> "最长等待填 0 表示一直等到条件满足；心跳间隔填 0 表示不输出日志。"
+            },
+            compact = true
+        )
+        if (waitingImage) {
+            RetryFields(node)
+        }
+    }
+    if (waitingImage) {
+        ParamSection { FailureField(node, "onTimeout", "continue", label = "超时后", includeContinue = true) }
     }
 }
 

@@ -199,8 +199,13 @@ class FlowDocument private constructor(private val root: JSONObject) {
                 val excluded = insideExcluded || id == excludeId
                 val moduleName = FlowModuleCatalog.displayName(node)
                 val customTitle = node.optString("title").trim()
-                // 有自定义标题时带上标题，否则只显示模块名，避免出现「顺序组」重复。
-                val suffix = if (customTitle.isBlank() || customTitle == moduleName || customTitle == node.optString("type")) {
+                // 有自定义标题时带上标题，否则只显示模块名，避免出现「顺序组」或「命中分支」重复。
+                val suffix = if (
+                    customTitle.isBlank() ||
+                    customTitle == moduleName ||
+                    customTitle == node.optString("type") ||
+                    (node.optString("type") == "switchCase" && customTitle == "命中分支")
+                ) {
                     ""
                 } else {
                     "「$customTitle」"
@@ -233,6 +238,10 @@ class FlowDocument private constructor(private val root: JSONObject) {
                             id, "else", node.optJSONArray("else")?.length() ?: 0,
                             "图片分支${suffix}都不命中开头", "图片分支${suffix}都不命中末尾"
                         )
+                        "switchCase" -> addTarget(
+                            id, "children", node.optJSONArray("children")?.length() ?: 0,
+                            "${moduleName}${suffix}开头", "${moduleName}${suffix}末尾"
+                        )
                     }
                 }
                 for (key in SLOTS) {
@@ -246,6 +255,8 @@ class FlowDocument private constructor(private val root: JSONObject) {
 
     /** 当前插入位置是否允许该模块；与编译器的约束保持一致。 */
     fun canInsert(type: String, parentId: String?, slot: String): Boolean {
+        val parentType = parentId?.let { find(it)?.node?.optString("type") }
+        if (parentType == "imageSwitch" && slot == "children") return type == "switchCase"
         val topLevel = parentId == null
         return when (type) {
             "anchor", "onError" -> topLevel && slot == "children" &&

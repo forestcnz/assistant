@@ -884,12 +884,15 @@ fun DesignField(
     modifier: Modifier = Modifier,
     error: String? = null,
     compact: Boolean = false,
-    visualTransformation: VisualTransformation = VisualTransformation.None
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else 5
 ) {
     Column(modifier.fillMaxWidth().padding(vertical = if (compact) 0.dp else 2.dp)) {
         Text(label, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
         Box(
-            Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(min = if (compact) 40.dp else 44.dp)
+            Modifier.fillMaxWidth().padding(top = 6.dp)
+                .heightIn(min = if (!singleLine) 76.dp else if (compact) 40.dp else 44.dp)
                 .background(MaterialTheme.colorScheme.background, RoundedCornerShape(12.dp))
                 .border(
                     1.dp,
@@ -897,12 +900,13 @@ fun DesignField(
                     RoundedCornerShape(12.dp)
                 )
                 .padding(horizontal = 12.dp, vertical = if (compact) 9.dp else 11.dp),
-            contentAlignment = Alignment.CenterStart
+            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
         ) {
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                singleLine = true,
+                singleLine = singleLine,
+                maxLines = maxLines,
                 keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
                 visualTransformation = visualTransformation,
                 textStyle = TextStyle(
