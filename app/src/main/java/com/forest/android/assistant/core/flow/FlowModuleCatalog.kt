@@ -213,6 +213,243 @@ object FlowModuleCatalog {
         if (node.has(key)) node.put(key, value)
     }
 
+    /** 支持互相转换的 8 个叶子级找图组件类型。 */
+    val convertibleImageTypes: List<String> = listOf(
+        "image",
+        "imageNearCenter",
+        "imageStreak",
+        "waitClick",
+        "waitImageAppear",
+        "waitImageGone",
+        "waitImageAppearGone",
+        "multiImage"
+    )
+
+    data class ImageConversionResult(
+        val converted: Boolean,
+        val fromType: String,
+        val toType: String,
+        val collapsedMultipleImages: Boolean = false
+    )
+
+    private val CONVERTIBLE_IMAGE_PROP_KEYS: Set<String> = setOf(
+        "asset", "images", "matchMode", "threshold", "region", "timeout", "poll",
+        "count", "intervalSec", "timeoutSec", "appearTimeoutSec", "goneTimeoutSec",
+        "onMatch", "offsetX", "offsetY", "duration", "stable", "afterWait",
+        "clickRetry", "missLimit", "retries", "retryGap",
+        "onMiss", "onTimeout", "onAppearTimeout", "onGoneTimeout", "failure"
+    )
+
+    fun isConvertibleImageType(type: String): Boolean = type in convertibleImageTypes
+
+    fun convertibleImageDefinitions(): List<Definition> = convertibleImageTypes.mapNotNull { byKey[it] }
+
+    /**
+     * 就地转换找图类节点类型，尽可能保留图片、阈值、区域、超时、轮询、偏移、重试及失败处理等通用参数。
+     * 同时清理旧格式遗留在节点根层的同名字段，避免根字段覆盖新 props。
+     */
+    fun convertImageNode(node: JSONObject, targetType: String): ImageConversionResult {
+        val sourceType = node.optString("type")
+        if (!isConvertibleImageType(sourceType) || !isConvertibleImageType(targetType) || sourceType == targetType) {
+            return ImageConversionResult(false, sourceType, targetType)
+        }
+        val src = properties(node)
+        val asset: String
+        val threshold: Double
+        val collapsedMultiple: Boolean
+        if (sourceType == "multiImage") {
+            val images = src.optJSONArray("images")
+            val count = images?.length() ?: 0
+            var picked: JSONObject? = null
+            if (images != null) {
+                for (index in 0 until count) {
+                    val item = images.optJSONObject(index) ?: continue
+                    if (item.optString("asset").isNotBlank()) {
+                        picked = item
+                        break
+                    }
+                }
+                if (picked == null && count > 0) picked = images.optJSONObject(0)
+            }
+            asset = picked?.optString("asset").orEmpty()
+            threshold = picked?.optDouble("threshold", 0.9)
+                ?.takeIf { it.isFinite() && it in 0.0..1.0 } ?: 0.9
+            collapsedMultiple = count > 1
+        } else {
+            asset = src.optString("asset")
+            threshold = src.optDouble("threshold", 0.9)
+                .takeIf { it.isFinite() && it in 0.0..1.0 } ?: 0.9
+            collapsedMultiple = false
+        }
+
+        val region = src.optString("region")
+        val pollMs = if (sourceType == "imageStreak") {
+            val intervalSec = src.optDouble("intervalSec", Double.NaN)
+            if (intervalSec.isFinite() && intervalSec >= 0.05) {
+                Math.round(intervalSec * 1000.0).toInt().coerceAtLeast(50)
+            } else 300
+        } else {
+            src.optInt("poll", 300).coerceAtLeast(50)
+        }
+
+        val sourceTimeoutMs: Int? = when (sourceType) {
+            "image", "imageNearCenter", "waitImageAppear", "waitImageGone", "multiImage" ->
+                if (src.has("timeout")) src.optInt("timeout", -1).takeIf { it > 0 } else null
+            "waitClick" ->
+                if (src.has("timeout")) src.optInt("timeout", -1).takeIf { it >= 0 } else null
+            "imageStreak" ->
+                if (src.has("timeoutSec")) {
+                    src.optDouble("timeoutSec", Double.NaN)
+                        .takeIf { it.isFinite() && it >= 0.0 }
+                        ?.let { Math.round(it * 1000.0).toInt() }
+                } else null
+            "waitImageAppearGone" -> {
+                val primarySec = if (targetType == "waitImageGone") {
+                    src.optDouble("goneTimeoutSec", Double.NaN)
+                        .takeIf { it.isFinite() && it > 0.0 }
+                        ?: src.optDouble("appearTimeoutSec", Double.NaN)
+                } else {
+                    src.optDouble("appearTimeoutSec", Double.NaN)
+                }
+                primarySec.takeIf { it.isFinite() && it > 0.0 }?.let { Math.round(it * 1000.0).toInt() }
+            }
+            else -> null
+        }
+
+        val hasRetries = src.has("retries")
+        val retries = src.optInt("retries", 0).coerceIn(0, 5)
+        val hasRetryGap = src.has("retryGap")
+        val retryGap = src.optInt("retryGap", if (targetType == "waitClick") 300 else 500).coerceAtLeast(50)
+
+        val onMatch = when (sourceType) {
+            "waitClick" -> "click"
+            "image", "imageNearCenter", "imageStreak", "multiImage" ->
+                src.optString("onMatch", "recognize").takeIf { it == "recognize" || it == "click" } ?: "recognize"
+            else -> "recognize"
+        }
+        val offsetX = src.optInt("offsetX", 0).coerceIn(-2000, 2000)
+        val offsetY = src.optInt("offsetY", 0).coerceIn(-2000, 2000)
+        val clickFailure = src.optString("failure", "skip").ifBlank { "skip" }
+        val waitClickFailure = if (clickFailure in setOf("stop", "skip", "pause", "pause_retry")) clickFailure else "skip"
+
+        val missPlan: String? = when (sourceType) {
+            "image", "imageNearCenter", "imageStreak", "waitClick", "multiImage" ->
+                src.optString("onMiss").takeIf { it.isNotBlank() }
+            "waitImageAppear", "waitImageGone" ->
+                src.optString("onTimeout").takeIf { it.isNotBlank() }
+            "waitImageAppearGone" ->
+                (if (targetType == "waitImageGone") src.optString("onGoneTimeout") else src.optString("onAppearTimeout"))
+                    .takeIf { it.isNotBlank() }
+            else -> null
+        }
+
+        fun msToSec(ms: Int, minSec: Double, maxSec: Double): Double =
+            java.math.BigDecimal.valueOf(ms.toLong())
+                .divide(java.math.BigDecimal(1000))
+                .toDouble()
+                .coerceIn(minSec, maxSec)
+
+        val targetDef = byKey.getValue(targetType)
+        val nextProps = create(targetDef).getJSONObject("props")
+        nextProps.put("region", region)
+        if (hasRetries) nextProps.put("retries", retries)
+        if (hasRetryGap) nextProps.put("retryGap", retryGap)
+
+        when (targetType) {
+            "image", "imageNearCenter" -> {
+                nextProps.put("asset", asset)
+                    .put("threshold", threshold)
+                    .put("timeout", sourceTimeoutMs?.takeIf { it > 0 } ?: 5000)
+                    .put("poll", pollMs)
+                    .put("onMatch", onMatch)
+                    .put("offsetX", offsetX)
+                    .put("offsetY", offsetY)
+                    .put("onMiss", missPlan ?: "continue")
+                    .put("failure", clickFailure)
+            }
+            "imageStreak" -> {
+                nextProps.put("asset", asset)
+                    .put("threshold", threshold)
+                    .put("intervalSec", msToSec(pollMs, 0.05, 3600.0))
+                    .put(
+                        "timeoutSec",
+                        when {
+                            sourceTimeoutMs == null -> 10.0
+                            sourceTimeoutMs == 0 -> 0.0
+                            else -> msToSec(sourceTimeoutMs, 0.05, 86400.0)
+                        }
+                    )
+                    .put("onMatch", onMatch)
+                    .put("offsetX", offsetX)
+                    .put("offsetY", offsetY)
+                    .put("onMiss", missPlan ?: "continue")
+                    .put("failure", clickFailure)
+            }
+            "waitClick" -> {
+                nextProps.put("asset", asset)
+                    .put("threshold", threshold)
+                    .put("timeout", sourceTimeoutMs ?: 10000)
+                    .put("poll", pollMs)
+                    .put("offsetX", offsetX)
+                    .put("offsetY", offsetY)
+                    .put("onMiss", missPlan ?: "skip")
+                    .put("failure", waitClickFailure)
+            }
+            "waitImageAppear", "waitImageGone" -> {
+                nextProps.put("asset", asset)
+                    .put("threshold", threshold)
+                    .put("timeout", sourceTimeoutMs?.takeIf { it > 0 } ?: 10000)
+                    .put("poll", pollMs)
+                    .put("onTimeout", missPlan ?: "skip")
+            }
+            "waitImageAppearGone" -> {
+                nextProps.put("asset", asset)
+                    .put("threshold", threshold)
+                    .put("poll", pollMs)
+                if (sourceType == "waitImageGone") {
+                    nextProps.put("appearTimeoutSec", 5.0)
+                        .put("goneTimeoutSec", sourceTimeoutMs?.takeIf { it > 0 }?.let { msToSec(it, 0.0, 86400.0) } ?: 30.0)
+                        .put("onAppearTimeout", "skip")
+                        .put("onGoneTimeout", missPlan ?: "skip")
+                } else {
+                    nextProps.put("appearTimeoutSec", sourceTimeoutMs?.takeIf { it > 0 }?.let { msToSec(it, 0.05, 86400.0) } ?: 5.0)
+                        .put("goneTimeoutSec", 30.0)
+                        .put("onAppearTimeout", missPlan ?: "skip")
+                        .put("onGoneTimeout", "skip")
+                }
+            }
+            "multiImage" -> {
+                nextProps.put(
+                    "images",
+                    JSONArray().put(JSONObject().put("asset", asset).put("threshold", threshold))
+                )
+                    .put("matchMode", "any")
+                    .put("timeout", sourceTimeoutMs?.takeIf { it > 0 } ?: 5000)
+                    .put("poll", pollMs)
+                    .put("onMatch", onMatch)
+                    .put("offsetX", offsetX)
+                    .put("offsetY", offsetY)
+                    .put("onMiss", missPlan ?: "continue")
+                    .put("failure", clickFailure)
+            }
+        }
+
+        CONVERTIBLE_IMAGE_PROP_KEYS.forEach { key -> node.remove(key) }
+        val currentTitle = node.optString("title").trim()
+        val sourceDefaultLabel = byKey[sourceType]?.label
+        if (currentTitle.isBlank() || currentTitle == sourceType || currentTitle == sourceDefaultLabel) {
+            node.put("title", targetDef.label)
+        }
+        node.put("type", targetType)
+        node.put("props", nextProps)
+        return ImageConversionResult(
+            converted = true,
+            fromType = sourceType,
+            toType = targetType,
+            collapsedMultipleImages = collapsedMultiple && targetType != "multiImage"
+        )
+    }
+
     fun displayName(node: JSONObject): String {
         val type = node.optString("type")
         val props = properties(node)

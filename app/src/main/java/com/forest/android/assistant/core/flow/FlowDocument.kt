@@ -165,6 +165,12 @@ class FlowDocument private constructor(private val root: JSONObject) {
         return true
     }
 
+    /** 将找图类节点就地转换为另一种找图组件，保留通用参数、节点 ID 与位置。 */
+    fun convertImageNode(id: String, targetType: String): FlowModuleCatalog.ImageConversionResult {
+        val node = find(id)?.node ?: return FlowModuleCatalog.ImageConversionResult(false, "", targetType)
+        return FlowModuleCatalog.convertImageNode(node, targetType)
+    }
+
     /** 按执行顺序展开整棵树，供大纲列表渲染。 */
     fun flatten(): List<FlatNode> {
         val result = mutableListOf<FlatNode>()

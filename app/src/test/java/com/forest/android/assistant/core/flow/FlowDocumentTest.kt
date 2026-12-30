@@ -391,4 +391,219 @@ class FlowDocumentTest {
         val renamedTargets = doc.containerTargets()
         assertTrue(renamedTargets.any { it.parentId == caseId && it.slot == "children" && it.label == "命中分支 - btn.png「关闭按钮」开头" })
     }
+
+    @Test
+    fun allImageComponentPairsConvertAndCompileCleanly() {
+        val types = FlowModuleCatalog.convertibleImageTypes
+        assertEquals(8, types.size)
+        var pairCount = 0
+        for (from in types) {
+            for (to in types) {
+                if (from == to) continue
+                pairCount++
+                val source = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue(from))
+                val originalId = source.getString("id")
+                source.put("enabled", false)
+                if (from == "multiImage") {
+                    FlowModuleCatalog.editableProps(source).getJSONArray("images")
+                        .getJSONObject(0).put("asset", "btn.png")
+                } else {
+                    FlowModuleCatalog.putProperty(source, "asset", "btn.png")
+                }
+                val doc = FlowDocument.parse(document(source))
+                val result = doc.convertImageNode(originalId, to)
+                assertTrue("$from -> $to should convert", result.converted)
+                assertEquals(from, result.fromType)
+                assertEquals(to, result.toType)
+
+                val converted = doc.find(originalId)!!.node
+                assertEquals(originalId, converted.getString("id"))
+                assertEquals(to, converted.getString("type"))
+                assertFalse(converted.getBoolean("enabled"))
+                assertTrue("$from -> $to should retain btn.png", doc.imageNames().contains("btn.png"))
+
+                // 启用节点后校验完整编译规则。
+                converted.put("enabled", true)
+                FlowCompiler.compile(doc.json)
+            }
+        }
+        assertEquals(56, pairCount)
+    }
+
+    @Test
+    fun imageConversionPreservesParamsTitlesAndSanitizesConstraints() {
+        // 1. 自定义标题与全部通用参数在 image -> imageNearCenter -> imageStreak -> waitClick -> image 间往返保留
+        val img = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("image"))
+        val imgId = img.getString("id")
+        img.put("title", "点击确认")
+        FlowModuleCatalog.editableProps(img)
+            .put("asset", "confirm.png")
+            .put("threshold", 0.85)
+            .put("region", "[0,0,500,500]")
+            .put("timeout", 8000)
+            .put("poll", 200)
+            .put("onMatch", "click")
+            .put("offsetX", 10)
+            .put("offsetY", -5)
+            .put("onMiss", "stop")
+            .put("failure", "pause")
+            .put("retries", 2)
+            .put("retryGap", 400)
+        val doc = FlowDocument.parse(document(img))
+
+        assertTrue(doc.convertImageNode(imgId, "imageNearCenter").converted)
+        var n = doc.find(imgId)!!.node
+        var p = n.getJSONObject("props")
+        assertEquals("点击确认", n.getString("title"))
+        assertEquals("confirm.png", p.getString("asset"))
+        assertEquals(0.85, p.getDouble("threshold"), 1e-6)
+        assertEquals("[0,0,500,500]", p.getString("region"))
+        assertEquals(8000, p.getInt("timeout"))
+        assertEquals(200, p.getInt("poll"))
+        assertEquals("click", p.getString("onMatch"))
+        assertEquals(10, p.getInt("offsetX"))
+        assertEquals(-5, p.getInt("offsetY"))
+        assertEquals("stop", p.getString("onMiss"))
+        assertEquals("pause", p.getString("failure"))
+        assertEquals(2, p.getInt("retries"))
+        assertEquals(400, p.getInt("retryGap"))
+
+        assertTrue(doc.convertImageNode(imgId, "imageStreak").converted)
+        n = doc.find(imgId)!!.node
+        p = n.getJSONObject("props")
+        assertEquals("点击确认", n.getString("title"))
+        assertEquals(0.2, p.getDouble("intervalSec"), 1e-6)
+        assertEquals(8.0, p.getDouble("timeoutSec"), 1e-6)
+        assertEquals("click", p.getString("onMatch"))
+        assertEquals("pause", p.getString("failure"))
+
+        assertTrue(doc.convertImageNode(imgId, "waitClick").converted)
+        n = doc.find(imgId)!!.node
+        p = n.getJSONObject("props")
+        assertEquals("点击确认", n.getString("title"))
+        assertEquals(8000, p.getInt("timeout"))
+        assertEquals(200, p.getInt("poll"))
+        assertEquals(10, p.getInt("offsetX"))
+        assertEquals(-5, p.getInt("offsetY"))
+        assertEquals("stop", p.getString("onMiss"))
+        assertEquals("pause", p.getString("failure"))
+        assertEquals(2, p.getInt("retries"))
+        assertEquals(400, p.getInt("retryGap"))
+
+        assertTrue(doc.convertImageNode(imgId, "image").converted)
+        n = doc.find(imgId)!!.node
+        p = n.getJSONObject("props")
+        assertEquals("点击确认", n.getString("title"))
+        assertEquals("confirm.png", p.getString("asset"))
+        assertEquals(0.85, p.getDouble("threshold"), 1e-6)
+        assertEquals("[0,0,500,500]", p.getString("region"))
+        assertEquals(8000, p.getInt("timeout"))
+        assertEquals(200, p.getInt("poll"))
+        assertEquals("click", p.getString("onMatch"))
+        assertEquals(10, p.getInt("offsetX"))
+        assertEquals(-5, p.getInt("offsetY"))
+        assertEquals("stop", p.getString("onMiss"))
+        assertEquals("pause", p.getString("failure"))
+        assertEquals(2, p.getInt("retries"))
+        assertEquals(400, p.getInt("retryGap"))
+
+        // 2. 默认标题随目标组件更新
+        val defaultImg = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("image"))
+        FlowModuleCatalog.putProperty(defaultImg, "asset", "a.png")
+        assertTrue(FlowModuleCatalog.convertImageNode(defaultImg, "imageNearCenter").converted)
+        assertEquals("找图（近中心）", defaultImg.getString("title"))
+
+        // 3. timeout=0 在 waitClick <-> imageStreak 保留，在 waitClick -> image 修正为 5000
+        val waitClickZero = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("waitClick"))
+        FlowModuleCatalog.editableProps(waitClickZero).put("asset", "ok.png").put("timeout", 0)
+        assertTrue(FlowModuleCatalog.convertImageNode(waitClickZero, "image").converted)
+        assertEquals(5000, waitClickZero.getJSONObject("props").getInt("timeout"))
+        assertEquals("click", waitClickZero.getJSONObject("props").getString("onMatch"))
+
+        val waitClickZero2 = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("waitClick"))
+        FlowModuleCatalog.editableProps(waitClickZero2).put("asset", "ok.png").put("timeout", 0)
+        assertTrue(FlowModuleCatalog.convertImageNode(waitClickZero2, "imageStreak").converted)
+        assertEquals(0.0, waitClickZero2.getJSONObject("props").getDouble("timeoutSec"), 1e-6)
+        assertEquals("click", waitClickZero2.getJSONObject("props").getString("onMatch"))
+
+        assertTrue(FlowModuleCatalog.convertImageNode(waitClickZero2, "waitClick").converted)
+        assertEquals(0, waitClickZero2.getJSONObject("props").getInt("timeout"))
+
+        // 4. failure=goto:锚点1 转为 waitClick 时清洗为 skip 且可通过编译器校验
+        val anchor = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("anchor"))
+        FlowModuleCatalog.putProperty(anchor, "name", "锚点1")
+        val gotoImg = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("image"))
+        FlowModuleCatalog.editableProps(gotoImg)
+            .put("asset", "go.png")
+            .put("onMatch", "click")
+            .put("failure", "goto:锚点1")
+        val anchorDoc = FlowDocument.parse(document(anchor, gotoImg))
+        assertTrue(anchorDoc.convertImageNode(gotoImg.getString("id"), "waitClick").converted)
+        val convertedGoto = anchorDoc.find(gotoImg.getString("id"))!!.node
+        assertEquals("skip", convertedGoto.getJSONObject("props").getString("failure"))
+        FlowCompiler.compile(anchorDoc.json)
+
+        // 5. waitImageGone <-> waitImageAppearGone 保留消失超时与超时处理
+        val gone = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("waitImageGone"))
+        FlowModuleCatalog.editableProps(gone)
+            .put("asset", "load.png")
+            .put("timeout", 15000)
+            .put("onTimeout", "stop")
+        assertTrue(FlowModuleCatalog.convertImageNode(gone, "waitImageAppearGone").converted)
+        assertEquals(15.0, gone.getJSONObject("props").getDouble("goneTimeoutSec"), 1e-6)
+        assertEquals("stop", gone.getJSONObject("props").getString("onGoneTimeout"))
+        assertTrue(FlowModuleCatalog.convertImageNode(gone, "waitImageGone").converted)
+        assertEquals(15000, gone.getJSONObject("props").getInt("timeout"))
+        assertEquals("stop", gone.getJSONObject("props").getString("onTimeout"))
+
+        // 6. multiImage 折叠时选取第一张非空图片并提示；单图转 multiImage 包装为单元素数组
+        val multi = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("multiImage"))
+        FlowModuleCatalog.editableProps(multi).put(
+            "images",
+            JSONArray()
+                .put(JSONObject().put("asset", "").put("threshold", 0.9))
+                .put(JSONObject().put("asset", "second.png").put("threshold", 0.82))
+        )
+        val collapseResult = FlowModuleCatalog.convertImageNode(multi, "image")
+        assertTrue(collapseResult.converted)
+        assertTrue(collapseResult.collapsedMultipleImages)
+        assertEquals("second.png", multi.getJSONObject("props").getString("asset"))
+        assertEquals(0.82, multi.getJSONObject("props").getDouble("threshold"), 1e-6)
+
+        val wrapResult = FlowModuleCatalog.convertImageNode(multi, "multiImage")
+        assertTrue(wrapResult.converted)
+        assertFalse(wrapResult.collapsedMultipleImages)
+        val wrappedImages = multi.getJSONObject("props").getJSONArray("images")
+        assertEquals(1, wrappedImages.length())
+        assertEquals("second.png", wrappedImages.getJSONObject(0).getString("asset"))
+        assertEquals(0.82, wrappedImages.getJSONObject(0).getDouble("threshold"), 1e-6)
+
+        // 7. 旧格式根字段迁移至 props 并从根节点删除
+        val legacy = JSONObject()
+            .put("id", "leg1")
+            .put("type", "image")
+            .put("title", "找图")
+            .put("enabled", true)
+            .put("asset", "legacy.png")
+            .put("timeout", 7500)
+            .put("onMatch", "click")
+        assertTrue(FlowModuleCatalog.convertImageNode(legacy, "imageNearCenter").converted)
+        assertFalse(legacy.has("asset"))
+        assertFalse(legacy.has("timeout"))
+        assertFalse(legacy.has("onMatch"))
+        assertEquals("legacy.png", legacy.getJSONObject("props").getString("asset"))
+        assertEquals(7500, legacy.getJSONObject("props").getInt("timeout"))
+        assertEquals("click", legacy.getJSONObject("props").getString("onMatch"))
+
+        // 8. 非找图组件与同类型转换直接拒绝且不改动原节点
+        val clickNode = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("click"))
+        val textNode = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("text"))
+        val condNode = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("condition"))
+        assertFalse(FlowModuleCatalog.convertImageNode(clickNode, "image").converted)
+        assertFalse(FlowModuleCatalog.convertImageNode(textNode, "image").converted)
+        assertFalse(FlowModuleCatalog.convertImageNode(condNode, "image").converted)
+        assertEquals("click", clickNode.getString("type"))
+        val sameTypeNode = FlowModuleCatalog.create(FlowModuleCatalog.byKey.getValue("image"))
+        assertFalse(FlowModuleCatalog.convertImageNode(sameTypeNode, "image").converted)
+    }
 }

@@ -93,9 +93,13 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
             } else {
             ParamHeader(node, running)
             val type = node.optString("type")
+            if (FlowModuleCatalog.isConvertibleImageType(type)) {
+                ImageTypeConvertSection(node)
+            }
             if (!FlowModuleCatalog.supported(type)) {
                 UnsupportedModuleCard(node)
             } else {
+                key(type) {
                 when (type) {
                     "click" -> {
                         ParamSection("坐标与手势") {
@@ -233,6 +237,7 @@ internal fun FlowEditorActivity.FlowParamsScreen() {
                     "waitEvent" -> WaitEventParams(node)
                     "switchCase" -> SwitchCaseParams(node)
                 }
+                }
             }
             }
             if (node.optString("type") != "switchCase") {
@@ -361,6 +366,41 @@ private fun FlowEditorActivity.ParamSection(title: String? = null, content: @Com
 }
 
 @Composable
+private fun FlowEditorActivity.ImageTypeConvertSection(node: JSONObject) {
+    @Suppress("UNUSED_VARIABLE") val flowTick = LocalFlowVersion.current
+    val id = node.optString("id")
+    val currentType = node.optString("type")
+    val imageCount = if (currentType == "multiImage") {
+        FlowModuleCatalog.properties(node).optJSONArray("images")?.length() ?: 0
+    } else 0
+    ParamSection("组件类型") {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FlowModuleCatalog.convertibleImageDefinitions().forEach { def ->
+                FilterChip(
+                    selected = def.type == currentType,
+                    onClick = { convertImageNode(id, def.type) },
+                    colors = flowFilterChipColors(),
+                    label = { Text(def.label, fontSize = 10.sp) }
+                )
+            }
+        }
+        Text(
+            if (currentType == "multiImage" && imageCount > 1) {
+                "切换为单图组件时将保留第 1 张有效图片，其余通用参数自动保留"
+            } else {
+                "可一键互转找图类组件，自动保留图片、阈值、区域等通用参数"
+            },
+            fontSize = 8.5.sp,
+            lineHeight = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 private fun FlowEditorActivity.FieldPair(content: @Composable RowScope.() -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
@@ -378,7 +418,7 @@ private fun FlowEditorActivity.NumberField(
     modifier: Modifier = Modifier
 ) {
     val current = FlowModuleCatalog.properties(node).optInt(key, default)
-    var text by remember(node.optString("id"), key) { mutableStateOf(current.toString()) }
+    var text by remember(node.optString("id"), node.optString("type"), key) { mutableStateOf(current.toString()) }
     val parsed = text.trim().toIntOrNull()
     val invalid = text.isBlank() || parsed == null ||
         (min != null && parsed < min) || (max != null && parsed > max)
@@ -414,7 +454,7 @@ private fun FlowEditorActivity.DecimalField(
     modifier: Modifier = Modifier
 ) {
     val current = FlowModuleCatalog.properties(node).optDouble(key, default)
-    var text by remember(node.optString("id"), key) {
+    var text by remember(node.optString("id"), node.optString("type"), key) {
         mutableStateOf(FlowModuleCatalog.formatSeconds(current))
     }
     val parsed = text.trim().toDoubleOrNull()
@@ -557,7 +597,7 @@ private fun FlowEditorActivity.AssetRow(asset: String, onPick: () -> Unit) {
 private fun FlowEditorActivity.ThresholdField(node: JSONObject, key: String = "threshold", label: String = "匹配阈值") {
     @Suppress("UNUSED_VARIABLE") val flowTick = LocalFlowVersion.current
     val raw = FlowModuleCatalog.properties(node).optDouble(key, 0.9).coerceIn(0.0, 1.0).toFloat()
-    var value by remember(node.optString("id"), key) { mutableStateOf(raw) }
+    var value by remember(node.optString("id"), node.optString("type"), key) { mutableStateOf(raw) }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -590,7 +630,7 @@ private fun FlowEditorActivity.PercentField(
     modifier: Modifier = Modifier
 ) {
     val current = FlowModuleCatalog.properties(node).optDouble(key, default).coerceIn(0.0, 1.0)
-    var text by remember(node.optString("id"), key) {
+    var text by remember(node.optString("id"), node.optString("type"), key) {
         mutableStateOf(FlowModuleCatalog.formatPercent(current))
     }
     val parsed = text.trim().toDoubleOrNull()
@@ -1009,7 +1049,7 @@ private fun FlowEditorActivity.MultiImageEditor(
                     openImagePicker(FlowImageTarget(node.optString("id"), "images", index, "$itemPrefix ${index + 1}"))
                 }
                 val threshold = entry.optDouble("threshold", 0.9).coerceIn(0.0, 1.0).toFloat()
-                var local by remember(node.optString("id"), index, images.length()) { mutableStateOf(threshold) }
+                var local by remember(node.optString("id"), node.optString("type"), index, images.length()) { mutableStateOf(threshold) }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("阈值", fontSize = 10.sp, modifier = Modifier.width(38.dp))
                     FlowSlider(

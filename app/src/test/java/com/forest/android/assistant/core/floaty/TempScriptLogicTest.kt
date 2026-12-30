@@ -73,4 +73,126 @@ class TempScriptLogicTest {
         assertTrue(hasDisplayChanged(landscape, portrait))
         assertTrue(hasDisplayChanged(landscape, rotated180))
     }
+
+    @Test
+    fun dragStartingAndEndingOnStopOrRunSettlesWithoutClicking() {
+        val tracker = TempBarTouchTracker()
+        val candidate = tracker.onDown(
+            pointerId = 0, rawX = 500f, rawY = 900f, startX = 0, startY = 80,
+            stateToken = 13, hitButton = TempBarButton.STOP, isInjectedTouch = false
+        )
+        assertEquals(TempBarButton.STOP, candidate)
+        val move = tracker.onMove(rawX = 540f, rawY = 905f, touchSlop = 24)
+        assertEquals(TempBarMoveResult(dragging = true, dx = 40, dy = 5), move)
+        assertTrue(tracker.moved)
+        val action = tracker.onUp(
+            rawX = 540f, rawY = 905f, currentX = 40, currentY = 75, touchSlop = 24,
+            stateTokenNow = 13, upHitButton = TempBarButton.STOP, sameButtonView = true
+        )
+        assertEquals(TempBarUpAction.SettleDrag(dx = 40, dy = 5, applyFinalOffset = true), action)
+
+        tracker.onDown(0, 300f, 900f, 0, 80, 12, TempBarButton.RUN, isInjectedTouch = false)
+        tracker.onMove(330f, 900f, touchSlop = 24)
+        assertEquals(
+            TempBarUpAction.SettleDrag(dx = 30, dy = 0, applyFinalOffset = true),
+            tracker.onUp(330f, 900f, 30, 80, 24, 12, TempBarButton.RUN, sameButtonView = true)
+        )
+    }
+
+    @Test
+    fun fastFlickCrossingSlopOnUpSettlesWithoutClicking() {
+        val tracker = TempBarTouchTracker()
+        tracker.onDown(0, 500f, 900f, 0, 80, 13, TempBarButton.STOP, isInjectedTouch = false)
+        val action = tracker.onUp(
+            rawX = 530f, rawY = 900f, currentX = 0, currentY = 80, touchSlop = 24,
+            stateTokenNow = 13, upHitButton = TempBarButton.STOP, sameButtonView = true
+        )
+        assertEquals(TempBarUpAction.SettleDrag(dx = 30, dy = 0, applyFinalOffset = false), action)
+    }
+
+    @Test
+    fun slightDriftFromBodyOrAnotherButtonOntoStopIsIgnored() {
+        val tracker = TempBarTouchTracker()
+        tracker.onDown(0, 400f, 900f, 0, 80, 13, TempBarButton.NONE, isInjectedTouch = false)
+        assertEquals(
+            TempBarUpAction.Ignore,
+            tracker.onUp(405f, 900f, 0, 80, 24, 13, TempBarButton.STOP, sameButtonView = false)
+        )
+
+        tracker.onDown(0, 460f, 900f, 0, 80, 12, TempBarButton.EXIT, isInjectedTouch = false)
+        assertEquals(
+            TempBarUpAction.Ignore,
+            tracker.onUp(468f, 900f, 0, 80, 24, 12, TempBarButton.RUN, sameButtonView = false)
+        )
+    }
+
+    @Test
+    fun multiTouchAndPointerSwitchNeverTriggerClick() {
+        val tracker = TempBarTouchTracker()
+        tracker.onDown(0, 500f, 900f, 0, 80, 13, TempBarButton.STOP, isInjectedTouch = false)
+        tracker.onPointerDown()
+        assertEquals(
+            TempBarUpAction.Ignore,
+            tracker.onUp(500f, 900f, 0, 80, 24, 13, TempBarButton.STOP, sameButtonView = true)
+        )
+
+        tracker.onDown(0, 500f, 900f, 0, 80, 13, TempBarButton.STOP, isInjectedTouch = false)
+        tracker.onPointerUpSwitch(1, 500f, 900f, 0, 80)
+        assertEquals(1, tracker.activePointerId)
+        assertEquals(
+            TempBarUpAction.Ignore,
+            tracker.onUp(500f, 900f, 0, 80, 24, 13, TempBarButton.STOP, sameButtonView = true)
+        )
+    }
+
+    @Test
+    fun stateTransitionMidTapAndRebuiltButtonViewAreIgnored() {
+        val tracker = TempBarTouchTracker()
+        tracker.onDown(0, 500f, 900f, 0, 80, 13, TempBarButton.STOP, isInjectedTouch = false)
+        assertEquals(
+            TempBarUpAction.Ignore,
+            tracker.onUp(502f, 901f, 0, 80, 24, 24, TempBarButton.STOP, sameButtonView = true)
+        )
+
+        tracker.onDown(0, 500f, 900f, 0, 80, 13, TempBarButton.STOP, isInjectedTouch = false)
+        assertEquals(
+            TempBarUpAction.Ignore,
+            tracker.onUp(502f, 901f, 0, 80, 24, 13, TempBarButton.STOP, sameButtonView = false)
+        )
+    }
+
+    @Test
+    fun injectedTouchSuppressesBothClicksAndDragging() {
+        val tracker = TempBarTouchTracker()
+        assertEquals(
+            TempBarButton.NONE,
+            tracker.onDown(0, 500f, 900f, 0, 80, 13, TempBarButton.STOP, isInjectedTouch = true)
+        )
+        assertEquals(TempBarMoveResult(false, 0, 0), tracker.onMove(560f, 900f, 24))
+        assertEquals(
+            TempBarUpAction.Ignore,
+            tracker.onUp(560f, 900f, 0, 80, 24, 13, TempBarButton.STOP, sameButtonView = true)
+        )
+
+        tracker.onDown(0, 500f, 900f, 0, 80, 13, TempBarButton.STOP, isInjectedTouch = true)
+        tracker.onMove(560f, 900f, 24)
+        assertFalse(tracker.onCancel())
+    }
+
+    @Test
+    fun genuineTapsFireClickAndCancelAfterMoveRequestsSettle() {
+        val tracker = TempBarTouchTracker()
+        listOf(TempBarButton.STOP, TempBarButton.RUN, TempBarButton.UNDO, TempBarButton.EXIT).forEach { btn ->
+            tracker.onDown(0, 500f, 900f, 0, 80, 10, btn, isInjectedTouch = false)
+            assertEquals(
+                TempBarUpAction.Click(btn),
+                tracker.onUp(504f, 902f, 0, 80, 24, 10, btn, sameButtonView = true)
+            )
+        }
+
+        tracker.onDown(0, 500f, 900f, 0, 80, 10, TempBarButton.RUN, isInjectedTouch = false)
+        assertEquals(TempBarMoveResult(true, 35, 0), tracker.onMove(535f, 900f, 24))
+        assertTrue(tracker.onCancel())
+        assertFalse(tracker.moved)
+    }
 }

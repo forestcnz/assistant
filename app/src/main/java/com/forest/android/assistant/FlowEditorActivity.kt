@@ -138,6 +138,7 @@ internal class FlowEditorDraft : ViewModel() {
     var pendingImageTarget by mutableStateOf<FlowImageTarget?>(null)
     var actionId by mutableStateOf<String?>(null)
     var moveId by mutableStateOf<String?>(null)
+    var convertId by mutableStateOf<String?>(null)
     var deleteId by mutableStateOf<String?>(null)
     var showLeaveDialog by mutableStateOf(false)
     var libraryCategory by mutableStateOf(FlowModuleCatalog.Category.COMMON)
@@ -483,6 +484,27 @@ class FlowEditorActivity : ComponentActivity() {
                 FlowModuleCatalog.putProperty(node, target.field, name)
             }
         }
+    }
+
+    /** 将找图类步骤就地转换为其他找图组件，并提示保留情况。 */
+    internal fun convertImageNode(id: String, targetType: String): Boolean {
+        val currentType = draft.document?.find(id)?.node?.optString("type") ?: return false
+        if (currentType == targetType ||
+            !FlowModuleCatalog.isConvertibleImageType(currentType) ||
+            !FlowModuleCatalog.isConvertibleImageType(targetType)
+        ) return false
+        var result: FlowModuleCatalog.ImageConversionResult? = null
+        val updated = mutate { document ->
+            result = document.convertImageNode(id, targetType)
+        }
+        val converted = result
+        if (!updated || converted?.converted != true) return false
+        val label = FlowModuleCatalog.byKey[targetType]?.label ?: targetType
+        toast(
+            if (converted.collapsedMultipleImages) "已转换为「$label」（已保留第 1 张图片）"
+            else "已转换为「$label」"
+        )
+        return true
     }
 
     /** 统计图片分支下的命中项数量。 */
@@ -835,6 +857,7 @@ class FlowEditorActivity : ComponentActivity() {
         draft.insertTarget?.let { target -> ModuleLibrarySheet(target, running) }
         draft.actionId?.let { id -> NodeActionSheet(id, running) }
         draft.moveId?.let { id -> MoveNodeSheet(id, running) }
+        draft.convertId?.let { id -> ConvertImageNodeSheet(id, running) }
         draft.deleteId?.let { id -> DeleteNodeDialog(id, running) }
         draft.imageTarget?.let { target -> ImagePickerSheet(target, running) }
         draft.templateSaveNodeId?.let { nodeId -> TemplateSaveSheet(nodeId) }
@@ -1473,6 +1496,13 @@ class FlowEditorActivity : ComponentActivity() {
                         draft.actionId = null
                         draft.moveId = id
                     }
+                    if (FlowModuleCatalog.isConvertibleImageType(type)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        FlowActionRow("转换组件类型", R.drawable.ic_switch_lists, enabled = !running) {
+                            draft.actionId = null
+                            draft.convertId = id
+                        }
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     FlowActionRow("保存为模板", R.drawable.ic_flow, enabled = !running) {
                         draft.actionId = null
@@ -1544,6 +1574,72 @@ class FlowEditorActivity : ComponentActivity() {
                                     // 移动到折叠容器后展开目标路径，避免步骤看不见。
                                     expandPath(target.parentId)
                                     draft.moveId = null
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+            }
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun ConvertImageNodeSheet(id: String, running: Boolean) {
+        val document = draft.document ?: return
+        val node = document.find(id)?.node ?: return
+        val type = node.optString("type")
+        val targets = remember(type) {
+            FlowModuleCatalog.convertibleImageDefinitions().filter { it.type != type }
+        }
+        val hasMultipleImages = type == "multiImage" &&
+            (FlowModuleCatalog.properties(node).optJSONArray("images")?.length() ?: 0) > 1
+        ModalBottomSheet(
+            onDismissRequest = { draft.convertId = null },
+            containerColor = MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { AppSheetDragHandle() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                Text("转换组件类型", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "当前：${FlowModuleCatalog.displayName(node)} · 自动保留图片、阈值、区域等通用参数" +
+                        if (hasMultipleImages) "；转为单图组件时保留第 1 张有效图片" else "",
+                    fontSize = 10.sp, lineHeight = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 3.dp, bottom = 10.dp)
+                )
+                Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                    SectionCard {
+                        targets.forEachIndexed { index, def ->
+                            if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable(enabled = !running) {
+                                        if (convertImageNode(id, def.type)) draft.convertId = null
+                                    }
+                                    .heightIn(min = 52.dp)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FlowIconTile(def.type, small = true)
+                                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                    Text(
+                                        def.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (running) .45f else 1f)
+                                    )
+                                    Text(
+                                        def.description,
+                                        fontSize = 9.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 1.dp)
+                                    )
                                 }
                             }
                         }

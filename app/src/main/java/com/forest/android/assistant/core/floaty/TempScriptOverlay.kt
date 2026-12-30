@@ -2,6 +2,7 @@ package com.forest.android.assistant.core.floaty
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -10,7 +11,9 @@ import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
@@ -19,20 +22,15 @@ import android.os.SystemClock
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
-import android.text.SpannableStringBuilder
-import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.text.style.ForegroundColorSpan
-import android.text.style.RelativeSizeSpan
-import android.text.style.StyleSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.SoundEffectConstants
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -56,10 +54,6 @@ import java.util.concurrent.Executors
 
 /** 临时脚本辅助色：与设计稿的雾蓝暖白一致，只做局部补充。 */
 private val TS_SOFT_BG = 0xFFF1F4F8.toInt()
-private val TS_GHOST_TEXT = 0xFF3F5570.toInt()
-private val TS_CARD_STROKE = 0xFFE7ECF2.toInt()
-private val TS_PILL_GRAY_BG = 0xFFF0F3F7.toInt()
-private val TS_PILL_GRAY_TEXT = 0xFF526176.toInt()
 private val TS_MUTED_TEXT = 0xFF7B8797.toInt()
 private val TS_TIP_TEXT = 0xFF5D6C7F.toInt()
 private val TS_CLOSE_TEXT = 0xFF5A6A80.toInt()
@@ -70,6 +64,17 @@ private val TS_CHIP_TEXT = 0xFF4C5B70.toInt()
 private val TS_SEG_BG = 0xFFEEF1F5.toInt()
 private val TS_TIP_BG = 0xFFF5F8FB.toInt()
 private val TS_INFO_BG = 0xFFDCE8F5.toInt()
+
+/** 临时脚本控制条尺寸与深色胶囊配色：与 FloatyManager 任务进行条保持一致。 */
+private const val TS_BAR_MIN_HEIGHT_DP = 28
+private const val TS_BAR_CORNER_RADIUS_DP = 14f
+private const val TS_BAR_ELEVATION_DP = 8f
+private const val TS_BAR_BTN_HEIGHT_DP = 22
+private const val TS_BAR_BTN_RADIUS_DP = 8f
+private val TS_BAR_ACTIVE_DOT = 0xFF7DD3B0.toInt()
+private val TS_BAR_INVERSE_STROKE = 0x26FFFFFF
+private val TS_BAR_INVERSE_BTN_BG = 0x28FFFFFF
+private val TS_BAR_RIPPLE = 0x33FFFFFF
 
 /** 下一步调度结果：用于在点击真正完成回调后再决定结束还是推进。 */
 internal data class NextStep(val finish: Boolean, val nextIndex: Int, val nextRound: Int)
@@ -95,11 +100,159 @@ internal data class DisplaySnapshot(val width: Int, val height: Int, val rotatio
 internal fun hasDisplayChanged(prev: DisplaySnapshot?, cur: DisplaySnapshot?): Boolean =
     prev != null && cur != null && prev != cur
 
-private fun rawXOf(event: MotionEvent): Float =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) event.getRawX(0) else event.rawX
+/** 临时脚本悬浮条可触发的按钮类型。 */
+internal enum class TempBarButton { NONE, UNDO, CLEAR, EXIT, RUN, STOP, RUN_AGAIN }
 
-private fun rawYOf(event: MotionEvent): Float =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) event.getRawY(0) else event.rawY
+/** 临时脚本悬浮条拖动判定结果。 */
+internal data class TempBarMoveResult(val dragging: Boolean, val dx: Int, val dy: Int)
+
+/** 临时脚本悬浮条抬手后的唯一确定动作。 */
+internal sealed class TempBarUpAction {
+    data class SettleDrag(val dx: Int, val dy: Int, val applyFinalOffset: Boolean) : TempBarUpAction()
+    data class Click(val button: TempBarButton) : TempBarUpAction()
+    data object Ignore : TempBarUpAction()
+}
+
+/**
+ * 临时脚本悬浮条触摸状态机（纯函数式逻辑，无 Android 依赖，便于单元测试）：
+ * 与 FloatyGeometry.CapsuleTouchTracker 对齐，统一判定拖动与点击，
+ * 杜绝从按钮起手拖动、快速甩动未跨过阈值、多指切换、状态变更或自点注入误触发点击。
+ */
+internal class TempBarTouchTracker {
+    var activePointerId: Int = -1
+        private set
+    var stateTokenOnDown: Int = -1
+        private set
+    var startX: Int = 0
+        private set
+    var startY: Int = 0
+        private set
+    var moved: Boolean = false
+        private set
+
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var multiTouch: Boolean = false
+    private var downButton: TempBarButton = TempBarButton.NONE
+    private var injectedOnDown: Boolean = false
+
+    fun onDown(
+        pointerId: Int,
+        rawX: Float,
+        rawY: Float,
+        startX: Int,
+        startY: Int,
+        stateToken: Int,
+        hitButton: TempBarButton,
+        isInjectedTouch: Boolean
+    ): TempBarButton {
+        activePointerId = pointerId
+        stateTokenOnDown = stateToken
+        downX = rawX
+        downY = rawY
+        this.startX = startX
+        this.startY = startY
+        moved = false
+        multiTouch = false
+        injectedOnDown = isInjectedTouch
+        downButton = if (isInjectedTouch) TempBarButton.NONE else hitButton
+        return downButton
+    }
+
+    fun onPointerDown() {
+        multiTouch = true
+        downButton = TempBarButton.NONE
+    }
+
+    fun onMove(rawX: Float, rawY: Float, touchSlop: Int): TempBarMoveResult {
+        if (activePointerId == -1 || injectedOnDown) return TempBarMoveResult(false, 0, 0)
+        val dx = rawX - downX
+        val dy = rawY - downY
+        val slop = touchSlop.toFloat()
+        if (!moved && dx * dx + dy * dy > slop * slop) {
+            moved = true
+            downButton = TempBarButton.NONE
+        }
+        return TempBarMoveResult(moved, dx.toInt(), dy.toInt())
+    }
+
+    fun onPointerUpSwitch(
+        newPointerId: Int,
+        newRawX: Float,
+        newRawY: Float,
+        currentX: Int,
+        currentY: Int
+    ) {
+        multiTouch = true
+        downButton = TempBarButton.NONE
+        activePointerId = newPointerId
+        downX = newRawX
+        downY = newRawY
+        startX = currentX
+        startY = currentY
+    }
+
+    fun onUp(
+        rawX: Float,
+        rawY: Float,
+        currentX: Int,
+        currentY: Int,
+        touchSlop: Int,
+        stateTokenNow: Int,
+        upHitButton: TempBarButton,
+        sameButtonView: Boolean
+    ): TempBarUpAction {
+        if (activePointerId == -1 || injectedOnDown) {
+            reset()
+            return TempBarUpAction.Ignore
+        }
+        val dx = rawX - downX
+        val dy = rawY - downY
+        val slop = touchSlop.toFloat()
+        val exceededSlop = dx * dx + dy * dy > slop * slop
+        val positionChanged = currentX != startX || currentY != startY
+        val wasDrag = moved || exceededSlop || positionChanged
+        val action = when {
+            wasDrag -> TempBarUpAction.SettleDrag(dx.toInt(), dy.toInt(), applyFinalOffset = moved)
+            multiTouch -> TempBarUpAction.Ignore
+            stateTokenOnDown == stateTokenNow && sameButtonView &&
+                downButton != TempBarButton.NONE && upHitButton == downButton ->
+                TempBarUpAction.Click(downButton)
+            else -> TempBarUpAction.Ignore
+        }
+        reset()
+        return action
+    }
+
+    fun onCancel(): Boolean {
+        val shouldSettle = moved && !injectedOnDown
+        reset()
+        return shouldSettle
+    }
+
+    fun clearButtonCandidate() {
+        downButton = TempBarButton.NONE
+    }
+
+    fun reset() {
+        activePointerId = -1
+        stateTokenOnDown = -1
+        downX = 0f
+        downY = 0f
+        startX = 0
+        startY = 0
+        moved = false
+        multiTouch = false
+        downButton = TempBarButton.NONE
+        injectedOnDown = false
+    }
+}
+
+private fun rawXOf(event: MotionEvent, pointerIndex: Int = 0): Float =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) event.getRawX(pointerIndex) else event.rawX
+
+private fun rawYOf(event: MotionEvent, pointerIndex: Int = 0): Float =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) event.getRawY(pointerIndex) else event.rawY
 
 private fun tsRounded(
     fill: Int,
@@ -148,7 +301,7 @@ object TempScriptOverlay {
     private const val BAR_PREFS = "temp_script_bar"
     private const val KEY_BAR_X = "x"
     private const val KEY_BAR_Y = "y"
-    private const val BAR_BOTTOM_MARGIN_DP = 11
+    private const val BAR_BOTTOM_MARGIN_DP = 6
 
     private enum class State { IDLE, CONFIG, PICK, RUNNING, DONE }
     private enum class ConfirmType { CLEAR, EXIT }
@@ -1494,8 +1647,11 @@ object TempScriptOverlay {
             .apply()
     }
 
+    private fun barStateToken(): Int = runToken * 10 + state.ordinal
+
     /** 内容切换导致悬浮条尺寸变化后，把位置钳回屏幕与系统栏安全区，避免拖到边缘后换状态被挤出屏幕。 */
     private fun clampBarPosition() {
+        if (barView?.isDragging() == true) return
         val wm = activeSessionWm() ?: return
         val view = barView ?: return
         val lp = barParams ?: return
@@ -1787,7 +1943,9 @@ object TempScriptOverlay {
         }
 
         fun cancelTouch() {
+            val wasForwarding = forwardingToBar
             forwardingToBar = false
+            if (wasForwarding) TempScriptOverlay.barView?.cancelActiveTouch()
             draggingPointer = false
             candidateNew = false
             moved = false
@@ -1918,17 +2076,20 @@ object TempScriptOverlay {
     private class TempScriptBar(context: Context) : LinearLayout(context) {
         private val d = resources.displayMetrics.density
         private fun dp(v: Int) = (v * d).toInt()
-        private val card: LinearLayout
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-        private var dragDownX = 0f
-        private var dragDownY = 0f
-        private var dragStartX = 0
-        private var dragStartY = 0
-        private var dragging = false
-        /** 按下时命中的可点按钮；松手且未拖动时触发，拖动中会恢复透明度并取消点击。 */
-        private var pressTarget: View? = null
-        private var pressAlpha = 1f
+        private val touchTracker = TempBarTouchTracker()
+        private var downButtonView: View? = null
         private var overlayTouchMarked = false
+
+        private var renderedState: State? = null
+        private var renderedLoopMode: Boolean? = null
+        private var buttonViews: Map<TempBarButton, View> = emptyMap()
+
+        private var pickUndoView: View? = null
+        private var pickClearView: View? = null
+        private var pickRunView: View? = null
+        private var runningRoundView: TextView? = null
+        private var runningStatusView: TextView? = null
 
         private fun setOverlayTouch(active: Boolean) {
             if (overlayTouchMarked == active) return
@@ -1936,24 +2097,39 @@ object TempScriptOverlay {
             GestureClient.setOverlayTouchActive(active)
         }
 
-        override fun onDetachedFromWindow() {
+        fun isDragging(): Boolean = touchTracker.moved
+
+        fun cancelActiveTouch() {
             setOverlayTouch(false)
+            clearPressedStates()
+            downButtonView = null
+            touchTracker.reset()
+        }
+
+        private fun clearPressedStates() {
+            downButtonView?.isPressed = false
+            buttonViews.values.forEach { it.isPressed = false }
+        }
+
+        override fun onDetachedFromWindow() {
+            cancelActiveTouch()
             super.onDetachedFromWindow()
         }
 
         init {
-            orientation = LinearLayout.VERTICAL
-            // 留少量外圈给卡片阴影，窗口宽度改为 WRAP_CONTENT 后整体更紧凑
-            setPadding(dp(5), dp(4), dp(5), dp(4))
-            background = null
-            card = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(9), dp(6), dp(9), dp(6))
-                background = tsRounded(AppPalette.SURFACE, 17f, d, 1f, TS_CARD_STROKE)
-                elevation = 12f * d
-                clipToOutline = true
-            }
-            addView(card, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(TS_BAR_MIN_HEIGHT_DP)
+            alpha = 1f
+            elevation = TS_BAR_ELEVATION_DP * d
+            background = tsRounded(
+                AppPalette.INVERSE_SURFACE,
+                TS_BAR_CORNER_RADIUS_DP,
+                d,
+                1f,
+                TS_BAR_INVERSE_STROKE
+            )
+            setPadding(dp(8), dp(3), dp(5), dp(3))
         }
 
         fun isPointOnBar(rawX: Float, rawY: Float): Boolean {
@@ -1966,152 +2142,212 @@ object TempScriptOverlay {
 
         fun handleForwardedTouch(event: MotionEvent): Boolean = onTouchEvent(event)
 
-        /** 记录拖动起点：按住面板任意位置（包括按钮）都先按点击处理，移动超过阈值才转为拖动。 */
-        private fun beginDragCandidate(event: MotionEvent) {
-            val rx = rawXOf(event)
-            val ry = rawYOf(event)
-            dragDownX = rx
-            dragDownY = ry
-            val lp = TempScriptOverlay.barParams
-            dragStartX = lp?.x ?: 0
-            dragStartY = lp?.y ?: 0
-            dragging = false
-            // 整条底栏统一处理触摸：按钮不再单独消费事件，避免从「停止」等按钮上起手拖动时误触发点击
-            if (TempScriptOverlay.state == State.RUNNING) {
-                if (GestureClient.isInjectedTouchNear(rx, ry)) {
-                    pressTarget = null
-                    return
-                }
-                setOverlayTouch(true)
+        /** 水平按按钮自身边界，垂直放宽至整条胶囊高度以改善紧凑高度下的点按体验。 */
+        private fun hitBarButton(rawX: Float, rawY: Float): TempBarButton {
+            val barLoc = IntArray(2)
+            getLocationOnScreen(barLoc)
+            if (rawY < barLoc[1] || rawY >= barLoc[1] + height) return TempBarButton.NONE
+            val btnLoc = IntArray(2)
+            for ((button, view) in buttonViews) {
+                if (view.visibility != View.VISIBLE || !view.isEnabled) continue
+                view.getLocationOnScreen(btnLoc)
+                if (rawX >= btnLoc[0] && rawX < btnLoc[0] + view.width) return button
             }
-            pressTarget = findClickableIn(this, rx, ry)
-            pressTarget?.let { target ->
-                pressAlpha = target.alpha
-                target.alpha = 0.72f
-            }
+            return TempBarButton.NONE
         }
 
-        /** 在面板内查找触点下最深一层的可用按钮，用于抬手时按区域触发点击。 */
-        private fun findClickableIn(group: ViewGroup, rawX: Float, rawY: Float): View? {
-            val location = IntArray(2)
-            for (index in group.childCount - 1 downTo 0) {
-                val child = group.getChildAt(index)
-                if (child.visibility != View.VISIBLE) continue
-                child.getLocationOnScreen(location)
-                val inside = rawX >= location[0] && rawX < location[0] + child.width &&
-                    rawY >= location[1] && rawY < location[1] + child.height
-                if (!inside) continue
-                if (child is ViewGroup) {
-                    findClickableIn(child, rawX, rawY)?.let { return it }
-                }
-                if (child.isClickable && child.isEnabled) return child
-            }
-            return null
-        }
-
-        /** 判断抬手点是否仍在按钮区域内，拖出按钮再松开不应触发点击。 */
-        private fun isPointInsideView(view: View, rawX: Float, rawY: Float): Boolean {
-            val location = IntArray(2)
-            view.getLocationOnScreen(location)
-            return rawX >= location[0] && rawX < location[0] + view.width &&
-                rawY >= location[1] && rawY < location[1] + view.height
-        }
-
-        private fun clearPressedVisual() {
-            pressTarget?.let { it.alpha = pressAlpha }
-            pressTarget = null
-        }
-
-        private fun exceededSlop(event: MotionEvent): Boolean {
-            val dx = rawXOf(event) - dragDownX
-            val dy = rawYOf(event) - dragDownY
-            return dx * dx + dy * dy > touchSlop * touchSlop
-        }
-
-        /** 拖动面板：直接修改底栏窗口参数并同步位置，松手即停在当前位置。 */
-        private fun applyDrag(event: MotionEvent) {
+        private fun applyDragOffset(startX: Int, startY: Int, dx: Int, dy: Int) {
             val wm = TempScriptOverlay.activeSessionWm() ?: return
             val lp = TempScriptOverlay.barParams ?: return
             val screen = TempScriptOverlay.realScreenSizePx(wm) ?: return
             val vw = width.takeIf { it > 0 } ?: measuredWidth
             val vh = height.takeIf { it > 0 } ?: measuredHeight
             if (vw <= 0 || vh <= 0) return
-            val dx = (rawXOf(event) - dragDownX).toInt()
-            val dy = (rawYOf(event) - dragDownY).toInt()
             // Gravity.BOTTOM | CENTER_HORIZONTAL 下：x 相对屏幕中线，y 相对屏幕底边且向上为正
             val maxX = ((screen.x - vw) / 2).coerceAtLeast(0)
             val minY = TempScriptOverlay.barBottomInset(context, wm)
             val maxY = (screen.y - vh).coerceAtLeast(minY)
-            lp.x = (dragStartX + dx).coerceIn(-maxX, maxX)
-            lp.y = (dragStartY - dy).coerceIn(minY, maxY)
+            lp.x = (startX + dx).coerceIn(-maxX, maxX)
+            lp.y = (startY - dy).coerceIn(minY, maxY)
             try {
                 wm.updateViewLayout(this, lp)
             } catch (_: Exception) {
             }
         }
 
-        /** 触摸全部由底栏统一接管，子按钮只保留点击回调与无障碍语义。 */
+        /** 触摸全部由胶囊统一接管，子按钮不单独消费事件，防止从按钮起手拖动误触发点击。 */
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    beginDragCandidate(event)
+                    val idx = event.actionIndex
+                    val rx = rawXOf(event, idx)
+                    val ry = rawYOf(event, idx)
+                    val isRunning = TempScriptOverlay.state == State.RUNNING
+                    val injected = isRunning && GestureClient.isInjectedTouchNear(rx, ry)
+                    val lp = TempScriptOverlay.barParams
+                    val hit = hitBarButton(rx, ry)
+                    val candidate = touchTracker.onDown(
+                        pointerId = event.getPointerId(idx),
+                        rawX = rx,
+                        rawY = ry,
+                        startX = lp?.x ?: 0,
+                        startY = lp?.y ?: 0,
+                        stateToken = TempScriptOverlay.barStateToken(),
+                        hitButton = hit,
+                        isInjectedTouch = injected
+                    )
+                    downButtonView = buttonViews[candidate]
+                    buttonViews.forEach { (button, view) ->
+                        view.isPressed = button == candidate
+                    }
+                    if (isRunning && !injected) setOverlayTouch(true)
                     return true
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
-                    // 多指触摸只保留拖动，不再触发按钮点击
-                    clearPressedVisual()
+                    touchTracker.onPointerDown()
+                    clearPressedStates()
+                    downButtonView = null
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!dragging && exceededSlop(event)) {
-                        dragging = true
-                        clearPressedVisual()
+                    val idx = event.findPointerIndex(touchTracker.activePointerId)
+                    if (idx < 0) return true
+                    val outcome = touchTracker.onMove(rawXOf(event, idx), rawYOf(event, idx), touchSlop)
+                    if (outcome.dragging) {
+                        clearPressedStates()
+                        downButtonView = null
+                        applyDragOffset(touchTracker.startX, touchTracker.startY, outcome.dx, outcome.dy)
                     }
-                    if (dragging) applyDrag(event)
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val liftedIdx = event.actionIndex
+                    val liftedId = event.getPointerId(liftedIdx)
+                    if (liftedId == touchTracker.activePointerId) {
+                        val fallbackIdx = (0 until event.pointerCount).firstOrNull { it != liftedIdx }
+                        if (fallbackIdx != null) {
+                            val lp = TempScriptOverlay.barParams
+                            touchTracker.onPointerUpSwitch(
+                                newPointerId = event.getPointerId(fallbackIdx),
+                                newRawX = rawXOf(event, fallbackIdx),
+                                newRawY = rawYOf(event, fallbackIdx),
+                                currentX = lp?.x ?: 0,
+                                currentY = lp?.y ?: 0
+                            )
+                        } else {
+                            touchTracker.onPointerDown()
+                        }
+                    } else {
+                        touchTracker.onPointerDown()
+                    }
+                    clearPressedStates()
+                    downButtonView = null
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
                     setOverlayTouch(false)
-                    val wasDragging = dragging
-                    val target = pressTarget
-                    if (wasDragging) applyDrag(event)
-                    dragging = false
-                    clearPressedVisual()
-                    if (!wasDragging && target != null && target.isEnabled &&
-                        isPointInsideView(target, rawXOf(event), rawYOf(event))
-                    ) {
-                        target.performClick()
+                    val idx = event.findPointerIndex(touchTracker.activePointerId)
+                        .takeIf { it >= 0 } ?: event.actionIndex
+                    val rx = rawXOf(event, idx)
+                    val ry = rawYOf(event, idx)
+                    val savedStartX = touchTracker.startX
+                    val savedStartY = touchTracker.startY
+                    val lp = TempScriptOverlay.barParams
+                    val upHit = hitBarButton(rx, ry)
+                    val sameButtonView = upHit != TempBarButton.NONE && downButtonView === buttonViews[upHit]
+                    val action = touchTracker.onUp(
+                        rawX = rx,
+                        rawY = ry,
+                        currentX = lp?.x ?: 0,
+                        currentY = lp?.y ?: 0,
+                        touchSlop = touchSlop,
+                        stateTokenNow = TempScriptOverlay.barStateToken(),
+                        upHitButton = upHit,
+                        sameButtonView = sameButtonView
+                    )
+                    clearPressedStates()
+                    downButtonView = null
+                    when (action) {
+                        is TempBarUpAction.SettleDrag -> {
+                            if (action.applyFinalOffset) {
+                                applyDragOffset(savedStartX, savedStartY, action.dx, action.dy)
+                            }
+                            TempScriptOverlay.saveBarPosition()
+                        }
+                        is TempBarUpAction.Click -> {
+                            playSoundEffect(SoundEffectConstants.CLICK)
+                            when (action.button) {
+                                TempBarButton.UNDO -> TempScriptOverlay.handleUndo()
+                                TempBarButton.CLEAR -> TempScriptOverlay.handleClear()
+                                TempBarButton.EXIT -> TempScriptOverlay.handleExitClick()
+                                TempBarButton.RUN -> TempScriptOverlay.handleRun()
+                                TempBarButton.STOP -> TempScriptOverlay.handleStop()
+                                TempBarButton.RUN_AGAIN -> TempScriptOverlay.handleRunAgain()
+                                TempBarButton.NONE -> Unit
+                            }
+                        }
+                        TempBarUpAction.Ignore -> Unit
                     }
-                    if (wasDragging) TempScriptOverlay.saveBarPosition()
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     setOverlayTouch(false)
-                    val wasDragging = dragging
-                    if (wasDragging) applyDrag(event)
-                    dragging = false
-                    clearPressedVisual()
-                    if (wasDragging) TempScriptOverlay.saveBarPosition()
+                    clearPressedStates()
+                    downButtonView = null
+                    if (touchTracker.onCancel()) TempScriptOverlay.saveBarPosition()
                     return true
                 }
             }
             return true
         }
 
+        @SuppressLint("SetTextI18n")
         fun render() {
-            card.removeAllViews()
-            when (TempScriptOverlay.state) {
-                TempScriptOverlay.State.PICK -> renderPick()
-                TempScriptOverlay.State.RUNNING -> renderRunning()
-                TempScriptOverlay.State.DONE -> renderDone()
+            val st = TempScriptOverlay.state
+            val loop = TempScriptOverlay.loopMode
+            if (st == State.RUNNING && renderedState == State.RUNNING && renderedLoopMode == loop) {
+                val n = TempScriptOverlay.points.size
+                val active = TempScriptOverlay.activeIndex.coerceAtLeast(0)
+                runningRoundView?.text = "[第${TempScriptOverlay.round}轮]"
+                runningStatusView?.text = "执行 ${active + 1}/$n"
+                post { TempScriptOverlay.clampBarPosition() }
+                return
+            }
+            if (st == State.PICK && renderedState == State.PICK) {
+                val hasPoints = TempScriptOverlay.points.isNotEmpty()
+                listOf(pickUndoView, pickClearView, pickRunView).forEach { view ->
+                    view?.isEnabled = hasPoints
+                    view?.alpha = if (hasPoints) 1f else 0.35f
+                }
+                return
+            }
+            clearPressedStates()
+            downButtonView = null
+            touchTracker.clearButtonCandidate()
+            removeAllViews()
+            buttonViews = emptyMap()
+            pickUndoView = null
+            pickClearView = null
+            pickRunView = null
+            runningRoundView = null
+            runningStatusView = null
+            when (st) {
+                State.PICK -> renderPick()
+                State.RUNNING -> renderRunning()
+                State.DONE -> renderDone()
                 else -> Unit
             }
-            // 状态切换后宽度可能变化，布局完成后重新钳位，保证面板始终完整可见
+            renderedState = st
+            renderedLoopMode = loop
+            // 状态切换后宽度可能变化，布局完成后重新钳位，保证悬浮条始终完整可见
             post { TempScriptOverlay.clampBarPosition() }
         }
+
+        private fun barTouchBackground(background: Drawable): Drawable =
+            RippleDrawable(ColorStateList.valueOf(TS_BAR_RIPPLE), background, null)
 
         private fun label(text: CharSequence, sp: Float, color: Int, bold: Boolean = true): TextView =
             TextView(context).apply {
@@ -2119,41 +2355,19 @@ object TempScriptOverlay {
                 textSize = sp
                 setTextColor(color)
                 includeFontPadding = false
+                isSingleLine = true
                 gravity = Gravity.CENTER_VERTICAL
                 if (bold) typeface = Typeface.DEFAULT_BOLD
             }
 
-        private fun statusText(prefix: String, number: Int?, suffix: String): CharSequence {
-            val sb = SpannableStringBuilder(prefix)
-            if (number != null) {
-                val start = sb.length
-                sb.append(number.toString())
-                sb.setSpan(
-                    ForegroundColorSpan(AppPalette.PRIMARY), start, sb.length,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                sb.setSpan(
-                    RelativeSizeSpan(1.14f), start, sb.length,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                sb.setSpan(
-                    StyleSpan(Typeface.BOLD), start, sb.length,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-            }
-            sb.append(suffix)
-            return sb
-        }
-
-        private fun addPill(row: LinearLayout, text: String, bg: Int, fg: Int, leftMargin: Int = 0) {
-            val pill = label(text, 9.5f, fg, true).apply {
-                gravity = Gravity.CENTER
-                background = tsRounded(bg, 10f, d)
-                setPadding(dp(7), 0, dp(7), 0)
-            }
-            row.addView(pill, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(21)
-            ).apply { this.leftMargin = leftMargin })
+        private fun addStatusDot(color: Int) {
+            addView(
+                View(context).apply {
+                    background = tsRounded(color, 3f, d)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(5) }
+            )
         }
 
         private fun barButton(
@@ -2161,52 +2375,46 @@ object TempScriptOverlay {
             bg: Int,
             fg: Int,
             enabled: Boolean,
-            onClick: () -> Unit
-        ): TextView {
-            val view = label(text, 11.5f, fg, true).apply {
-                gravity = Gravity.CENTER
-                background = tsRounded(bg, 10f, d)
-                setPadding(dp(11), 0, dp(11), 0)
-                isClickable = true
-                isFocusable = true
-                contentDescription = text
-                // 按压反馈和点击判定均由底栏统一处理，避免拖动时被按钮单独消费
-                setOnClickListener { if (isEnabled) onClick() }
-            }
-            view.isEnabled = enabled
-            view.alpha = if (enabled) 1f else 0.38f
-            return view
+            description: String = text,
+            padHDp: Int = 6
+        ): TextView = label(text, 10f, fg, true).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(TS_BAR_BTN_HEIGHT_DP)
+            setPadding(dp(padHDp), 0, dp(padHDp), 0)
+            background = barTouchBackground(tsRounded(bg, TS_BAR_BTN_RADIUS_DP, d))
+            contentDescription = description
+            // 点击统一由外层胶囊状态机判定：子视图不可点击/聚焦，防止从按钮起手拖动误触发。
+            isClickable = false
+            isFocusable = false
+            isEnabled = enabled
+            alpha = if (enabled) 1f else 0.35f
         }
 
-        /** 底栏图标按钮：透明无文字标签，保留无障碍描述与禁用态。 */
+        /** 底栏图标按钮：深色半透明底座，保留无障碍描述与禁用态。 */
         private fun iconButton(
             iconRes: Int?,
             fallbackText: String?,
             description: String,
-            enabled: Boolean,
-            onClick: () -> Unit
+            enabled: Boolean
         ): View {
             val view: View = if (iconRes != null) {
                 ImageView(context).apply {
                     setImageResource(iconRes)
-                    setColorFilter(TS_GHOST_TEXT)
+                    setColorFilter(AppPalette.ON_PRIMARY)
                     scaleType = ImageView.ScaleType.CENTER_INSIDE
-                    setPadding(dp(7), dp(7), dp(7), dp(7))
-                    background = tsRounded(TS_SOFT_BG, 9f, d)
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                    background = barTouchBackground(tsRounded(TS_BAR_INVERSE_BTN_BG, TS_BAR_BTN_RADIUS_DP, d))
                     contentDescription = description
-                    isClickable = true
-                    isFocusable = true
-                    // 按压反馈和点击判定均由底栏统一处理，避免拖动时被按钮单独消费
-                    setOnClickListener { if (isEnabled) onClick() }
+                    isClickable = false
+                    isFocusable = false
                 }
             } else {
-                label(fallbackText ?: "×", 14f, TS_CLOSE_TEXT, true).apply {
+                label(fallbackText ?: "×", 13f, AppPalette.ON_PRIMARY, true).apply {
                     gravity = Gravity.CENTER
-                    background = tsRounded(TS_SOFT_BG, 9f, d)
+                    background = barTouchBackground(tsRounded(TS_BAR_INVERSE_BTN_BG, TS_BAR_BTN_RADIUS_DP, d))
                     contentDescription = description
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { onClick() }
+                    isClickable = false
+                    isFocusable = false
                 }
             }
             view.isEnabled = enabled
@@ -2215,102 +2423,66 @@ object TempScriptOverlay {
         }
 
         private fun renderPick() {
-            val n = TempScriptOverlay.points.size
-            // 精简紧凑单行：不再显示任何状态文案，只保留撤销/清空/退出图标与执行
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            row.addView(
-                iconButton(R.drawable.ic_temp_undo, null, "撤销最后一点", n > 0) { TempScriptOverlay.handleUndo() },
-                LinearLayout.LayoutParams(dp(28), dp(28))
+            val hasPoints = TempScriptOverlay.points.isNotEmpty()
+            addStatusDot(AppPalette.INVERSE_ACCENT)
+            val undo = iconButton(R.drawable.ic_temp_undo, null, "撤销最后一点", hasPoints)
+            val clear = iconButton(R.drawable.ic_temp_trash, null, "清空全部坐标", hasPoints)
+            val exit = iconButton(null, "×", "退出临时脚本", true)
+            val run = barButton("执行", AppPalette.PRIMARY, AppPalette.ON_PRIMARY, hasPoints, "执行临时脚本", padHDp = 7)
+            addView(undo, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)))
+            addView(clear, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
+            addView(exit, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
+            addView(run, LayoutParams(LayoutParams.WRAP_CONTENT, dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
+            pickUndoView = undo
+            pickClearView = clear
+            pickRunView = run
+            buttonViews = linkedMapOf(
+                TempBarButton.UNDO to undo,
+                TempBarButton.CLEAR to clear,
+                TempBarButton.EXIT to exit,
+                TempBarButton.RUN to run
             )
-            row.addView(
-                iconButton(R.drawable.ic_temp_trash, null, "清空全部坐标", n > 0) { TempScriptOverlay.handleClear() },
-                LinearLayout.LayoutParams(dp(28), dp(28)).apply { leftMargin = dp(5) }
-            )
-            row.addView(
-                iconButton(null, "×", "退出临时脚本", true) { TempScriptOverlay.handleExitClick() },
-                LinearLayout.LayoutParams(dp(28), dp(28)).apply { leftMargin = dp(5) }
-            )
-            row.addView(
-                barButton("▶ 执行", AppPalette.PRIMARY, AppPalette.ON_PRIMARY, n > 0) {
-                    TempScriptOverlay.handleRun()
-                },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { leftMargin = dp(5) }
-            )
-            card.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
         }
 
+        @SuppressLint("SetTextI18n")
         private fun renderRunning() {
             val n = TempScriptOverlay.points.size
             val active = TempScriptOverlay.activeIndex.coerceAtLeast(0)
-            // 与定点底栏保持同一紧凑形态：单行显示轮次、进度与停止
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
+            addStatusDot(TS_BAR_ACTIVE_DOT)
             if (TempScriptOverlay.loopMode) {
-                val tag = label("第 ${TempScriptOverlay.round} 轮", 9.5f, AppPalette.ON_PRIMARY_CONTAINER, true).apply {
-                    gravity = Gravity.CENTER
-                    background = tsRounded(AppPalette.PRIMARY_CONTAINER, 10f, d)
-                    setPadding(dp(6), 0, dp(6), 0)
-                }
-                row.addView(tag, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(21)
-                ).apply { rightMargin = dp(5) })
+                val roundView = label("[第${TempScriptOverlay.round}轮]", 9.5f, AppPalette.INVERSE_SUBTLE, false)
+                addView(roundView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(4)
+                })
+                runningRoundView = roundView
             }
-            val status = label(statusText("执行中 ", active + 1, " / $n"), 11.5f, AppPalette.ON_SURFACE, true).apply {
-                maxLines = 1
+            val status = label("执行 ${active + 1}/$n", 11f, AppPalette.ON_PRIMARY, true).apply {
                 ellipsize = TextUtils.TruncateAt.END
             }
-            row.addView(status, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(5) })
-            val stop = barButton("■ 停止", AppPalette.ERROR, AppPalette.ON_ERROR, true) {
-                TempScriptOverlay.handleStop()
-            }
-            row.addView(stop, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)))
-            card.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
+            addView(status, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            runningStatusView = status
+            val stop = barButton("停止", AppPalette.ERROR, AppPalette.ON_ERROR, true, "停止临时脚本")
+            addView(stop, LayoutParams(LayoutParams.WRAP_CONTENT, dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
+            buttonViews = linkedMapOf(TempBarButton.STOP to stop)
         }
 
+        @SuppressLint("SetTextI18n")
         private fun renderDone() {
             val n = TempScriptOverlay.points.size
             val secs = String.format(Locale.US, "%.1f", (maxOf(0, (n - 1) * TempScriptOverlay.intervalMs) / 1000.0))
-            // 完成态同样紧凑单行：点数与用时 + 退出图标 + 再执行
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val okIcon = label("✓", 11f, AppPalette.SUCCESS, true).apply {
-                gravity = Gravity.CENTER
-                background = tsRounded(AppPalette.SECONDARY_CONTAINER, 10f, d)
-            }
-            row.addView(okIcon, LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(5) })
-            val status = label("已完成 $n 个点 · $secs 秒", 11.5f, AppPalette.ON_SURFACE, true).apply {
-                maxLines = 1
+            addStatusDot(TS_BAR_ACTIVE_DOT)
+            val status = label("已完成 ${n}点·${secs}s", 10.5f, AppPalette.ON_PRIMARY, true).apply {
                 ellipsize = TextUtils.TruncateAt.END
             }
-            row.addView(status, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-            row.addView(
-                iconButton(null, "×", "退出临时脚本", true) { TempScriptOverlay.handleExitClick() },
-                LinearLayout.LayoutParams(dp(28), dp(28)).apply { leftMargin = dp(5) }
+            addView(status, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            val exit = iconButton(null, "×", "退出临时脚本", true)
+            addView(exit, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
+            val again = barButton("再执行", AppPalette.PRIMARY, AppPalette.ON_PRIMARY, true, "再执行一次", padHDp = 7)
+            addView(again, LayoutParams(LayoutParams.WRAP_CONTENT, dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
+            buttonViews = linkedMapOf(
+                TempBarButton.EXIT to exit,
+                TempBarButton.RUN_AGAIN to again
             )
-            val again = barButton("▶ 再执行", AppPalette.PRIMARY, AppPalette.ON_PRIMARY, true) {
-                TempScriptOverlay.handleRunAgain()
-            }.apply { contentDescription = "再执行一次" }
-            row.addView(again, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply {
-                leftMargin = dp(5)
-            })
-            card.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
         }
     }
 

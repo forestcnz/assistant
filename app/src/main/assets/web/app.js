@@ -83,6 +83,20 @@
   };
   const catalogFlat = Object.values(catalog).flat();
   const categoryNames = { common: "常用动作", control: "流程控制", screen: "屏幕识别" };
+  const convertibleImageTypes = [
+    "image", "imageNearCenter", "imageStreak", "waitClick",
+    "waitImageAppear", "waitImageGone", "waitImageAppearGone", "multiImage"
+  ];
+  const convertibleImagePropKeys = [
+    "asset", "images", "matchMode", "threshold", "region", "timeout", "poll",
+    "count", "intervalSec", "timeoutSec", "appearTimeoutSec", "goneTimeoutSec",
+    "onMatch", "offsetX", "offsetY", "duration", "stable", "afterWait",
+    "clickRetry", "missLimit", "retries", "retryGap",
+    "onMiss", "onTimeout", "onAppearTimeout", "onGoneTimeout", "failure"
+  ];
+  function isConvertibleImageType(type) {
+    return convertibleImageTypes.includes(type);
+  }
 
   let tasks = [];
   let groups = [];
@@ -1619,6 +1633,18 @@
         fields += choiceField("点击失败时", "failure", [["stop", "停止报错"], ["skip", "记录跳过"], ...failureActions()], p.failure || "skip");
       }
     }
+    const convertSection = isConvertibleImageType(node.type) ? `
+      <div class="field">
+        <span>组件类型</span>
+        <div class="choice-grid">${convertibleImageTypes.map(type => {
+          const def = catalogFlat.find(item => item[0] === type);
+          const label = def?.[1] || type;
+          return `<button type="button" class="choice${node.type === type ? " active" : ""}" data-convert-type="${esc(type)}">${esc(label)}</button>`;
+        }).join("")}</div>
+        <p class="field-note">${node.type === "multiImage" && (p.images || []).length > 1
+          ? "切换为单图组件时将保留第 1 张有效图片，其余通用参数自动保留。"
+          : "可一键互转找图类组件，自动保留图片、阈值、区域等通用参数。"}</p>
+      </div>` : "";
     return `
       <h3 class="panel-title">步骤参数</h3>
       <p class="panel-sub">${esc(nodeTitle(node))} · ${esc(node.type)}</p>
@@ -1627,6 +1653,7 @@
         <label class="switch-line"><span>启用此步骤</span><input type="checkbox" data-enabled ${node.enabled === false ? "" : "checked"}></label>
         <button class="batch-enabled-button" data-batch-enable>批量设置</button>
       </div>
+      ${convertSection}
       ${fields}
       <div class="inspector-actions">
         <button data-move="-1" ${found.index <= 0 ? "disabled" : ""}>上移</button>
@@ -1860,6 +1887,173 @@
     destination.splice(Math.max(0, Math.min(destinationIndex, destination.length)), 0, found.node);
     setDirty(true);
     return true;
+  }
+
+  /** 就地转换找图类节点类型，保留通用参数并清理旧格式根字段。 */
+  function convertImageNode(id, targetType) {
+    const found = findNode(id);
+    if (!found) return;
+    const node = found.node;
+    const sourceType = node.type;
+    if (!isConvertibleImageType(sourceType) || !isConvertibleImageType(targetType) || sourceType === targetType) return;
+    const sourceDef = catalogFlat.find(item => item[0] === sourceType);
+    const targetDef = catalogFlat.find(item => item[0] === targetType);
+    if (!targetDef) return;
+    const src = nodeProperties(node);
+    const toFinite = raw => {
+      if (raw === null || raw === undefined || raw === "") return null;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : null;
+    };
+    const validThreshold = raw => {
+      const n = toFinite(raw);
+      return n !== null && n >= 0 && n <= 1 ? n : 0.9;
+    };
+    const clampInt = (raw, min, max, fallback = 0) => {
+      const n = toFinite(raw);
+      return n !== null ? Math.min(max, Math.max(min, Math.trunc(n))) : fallback;
+    };
+    const msToSec = (ms, minSec, maxSec) =>
+      Math.min(maxSec, Math.max(minSec, Number((ms / 1000).toFixed(6))));
+
+    let asset = "";
+    let threshold = 0.9;
+    let collapsedMultiple = false;
+    if (sourceType === "multiImage") {
+      const images = Array.isArray(src.images) ? src.images : [];
+      const picked = images.find(item => item && String(item.asset || "").trim() !== "") || images[0] || null;
+      asset = picked?.asset || "";
+      threshold = validThreshold(picked?.threshold);
+      collapsedMultiple = images.length > 1;
+    } else {
+      asset = src.asset || "";
+      threshold = validThreshold(src.threshold);
+    }
+
+    const region = src.region || "";
+    const pollMs = sourceType === "imageStreak"
+      ? (() => {
+          const intervalSec = toFinite(src.intervalSec);
+          return intervalSec !== null && intervalSec >= 0.05 ? Math.max(50, Math.round(intervalSec * 1000)) : 300;
+        })()
+      : (() => {
+          const rawPoll = toFinite(src.poll);
+          return rawPoll !== null ? Math.max(50, Math.trunc(rawPoll)) : 300;
+        })();
+
+    let sourceTimeoutMs = null;
+    if (["image", "imageNearCenter", "waitImageAppear", "waitImageGone", "multiImage"].includes(sourceType)) {
+      const t = toFinite(src.timeout);
+      sourceTimeoutMs = t !== null && Math.trunc(t) > 0 ? Math.trunc(t) : null;
+    } else if (sourceType === "waitClick") {
+      const t = toFinite(src.timeout);
+      sourceTimeoutMs = t !== null && Math.trunc(t) >= 0 ? Math.trunc(t) : null;
+    } else if (sourceType === "imageStreak") {
+      const t = toFinite(src.timeoutSec);
+      sourceTimeoutMs = t !== null && t >= 0 ? Math.round(t * 1000) : null;
+    } else if (sourceType === "waitImageAppearGone") {
+      const gone = toFinite(src.goneTimeoutSec);
+      const appear = toFinite(src.appearTimeoutSec);
+      const primary = targetType === "waitImageGone"
+        ? (gone !== null && gone > 0 ? gone : appear)
+        : appear;
+      sourceTimeoutMs = primary !== null && primary > 0 ? Math.round(primary * 1000) : null;
+    }
+
+    const hasRetries = Object.prototype.hasOwnProperty.call(src, "retries") && src.retries !== undefined && src.retries !== null;
+    const retries = clampInt(src.retries, 0, 5, 0);
+    const hasRetryGap = Object.prototype.hasOwnProperty.call(src, "retryGap") && src.retryGap !== undefined && src.retryGap !== null;
+    const retryGap = Math.max(50, clampInt(src.retryGap, 50, Number.MAX_SAFE_INTEGER, targetType === "waitClick" ? 300 : 500));
+
+    const onMatch = sourceType === "waitClick"
+      ? "click"
+      : ["image", "imageNearCenter", "imageStreak", "multiImage"].includes(sourceType)
+        ? (src.onMatch === "click" ? "click" : "recognize")
+        : "recognize";
+    const offsetX = clampInt(src.offsetX, -2000, 2000, 0);
+    const offsetY = clampInt(src.offsetY, -2000, 2000, 0);
+    const clickFailure = typeof src.failure === "string" && src.failure.trim() ? src.failure : "skip";
+    const waitClickFailure = ["stop", "skip", "pause", "pause_retry"].includes(clickFailure) ? clickFailure : "skip";
+
+    const missPlan = ["image", "imageNearCenter", "imageStreak", "waitClick", "multiImage"].includes(sourceType)
+      ? (src.onMiss || null)
+      : ["waitImageAppear", "waitImageGone"].includes(sourceType)
+        ? (src.onTimeout || null)
+        : sourceType === "waitImageAppearGone"
+          ? ((targetType === "waitImageGone" ? src.onGoneTimeout : src.onAppearTimeout) || null)
+          : null;
+
+    const nextProps = newNode(targetDef).props;
+    nextProps.region = region;
+    if (hasRetries) nextProps.retries = retries;
+    if (hasRetryGap) nextProps.retryGap = retryGap;
+
+    if (targetType === "image" || targetType === "imageNearCenter") {
+      Object.assign(nextProps, {
+        asset, threshold,
+        timeout: sourceTimeoutMs !== null && sourceTimeoutMs > 0 ? sourceTimeoutMs : 5000,
+        poll: pollMs, onMatch, offsetX, offsetY,
+        onMiss: missPlan || "continue", failure: clickFailure
+      });
+    } else if (targetType === "imageStreak") {
+      Object.assign(nextProps, {
+        asset, threshold,
+        intervalSec: msToSec(pollMs, 0.05, 3600),
+        timeoutSec: sourceTimeoutMs === null ? 10 : sourceTimeoutMs === 0 ? 0 : msToSec(sourceTimeoutMs, 0.05, 86400),
+        onMatch, offsetX, offsetY,
+        onMiss: missPlan || "continue", failure: clickFailure
+      });
+    } else if (targetType === "waitClick") {
+      Object.assign(nextProps, {
+        asset, threshold,
+        timeout: sourceTimeoutMs !== null ? sourceTimeoutMs : 10000,
+        poll: pollMs, offsetX, offsetY,
+        onMiss: missPlan || "skip", failure: waitClickFailure
+      });
+    } else if (targetType === "waitImageAppear" || targetType === "waitImageGone") {
+      Object.assign(nextProps, {
+        asset, threshold,
+        timeout: sourceTimeoutMs !== null && sourceTimeoutMs > 0 ? sourceTimeoutMs : 10000,
+        poll: pollMs, onTimeout: missPlan || "skip"
+      });
+    } else if (targetType === "waitImageAppearGone") {
+      nextProps.asset = asset;
+      nextProps.threshold = threshold;
+      nextProps.poll = pollMs;
+      if (sourceType === "waitImageGone") {
+        nextProps.appearTimeoutSec = 5;
+        nextProps.goneTimeoutSec = sourceTimeoutMs !== null && sourceTimeoutMs > 0 ? msToSec(sourceTimeoutMs, 0, 86400) : 30;
+        nextProps.onAppearTimeout = "skip";
+        nextProps.onGoneTimeout = missPlan || "skip";
+      } else {
+        nextProps.appearTimeoutSec = sourceTimeoutMs !== null && sourceTimeoutMs > 0 ? msToSec(sourceTimeoutMs, 0.05, 86400) : 5;
+        nextProps.goneTimeoutSec = 30;
+        nextProps.onAppearTimeout = missPlan || "skip";
+        nextProps.onGoneTimeout = "skip";
+      }
+    } else if (targetType === "multiImage") {
+      Object.assign(nextProps, {
+        images: [{ asset, threshold }],
+        matchMode: "any",
+        timeout: sourceTimeoutMs !== null && sourceTimeoutMs > 0 ? sourceTimeoutMs : 5000,
+        poll: pollMs, onMatch, offsetX, offsetY,
+        onMiss: missPlan || "continue", failure: clickFailure
+      });
+    }
+
+    pushFlowUndoSnapshot();
+    for (const key of convertibleImagePropKeys) delete node[key];
+    const currentTitle = String(node.title || "").trim();
+    if (!currentTitle || currentTitle === sourceType || currentTitle === sourceDef?.[1]) {
+      node.title = targetDef[1];
+    }
+    node.type = targetType;
+    node.props = nextProps;
+    setDirty(true);
+    renderFlowEditor();
+    toast(collapsedMultiple && targetType !== "multiImage"
+      ? `已转换为「${targetDef[1]}」（已保留第 1 张图片）`
+      : `已转换为「${targetDef[1]}」`);
   }
 
   function duplicateNode(id) {
@@ -3245,6 +3439,8 @@
     }
     const choice = target.closest("[data-choice-key]");
     if (choice) return updateNodeProperty(choice.dataset.choiceKey, choice.dataset.choiceValue);
+    const convertButton = target.closest("[data-convert-type]");
+    if (convertButton) return convertImageNode(selectedId, convertButton.dataset.convertType);
     const selectAsset = target.closest("[data-select-asset]");
     if (selectAsset) return chooseTaskAsset(selectedId, selectAsset.dataset.selectAsset);
     const uploadImage = target.closest("[data-pick-image]");
