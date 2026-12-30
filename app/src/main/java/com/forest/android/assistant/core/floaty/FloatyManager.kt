@@ -18,6 +18,7 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.SoundEffectConstants
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
@@ -30,6 +31,7 @@ import android.widget.TextView
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
 import com.forest.android.assistant.R
 import com.forest.android.assistant.core.flow.FlowCompiler
+import com.forest.android.assistant.core.gesture.GestureClient
 import com.forest.android.assistant.core.task.TaskGroup
 import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.ui.AppPalette
@@ -40,7 +42,7 @@ import com.forest.android.assistant.ui.AppToast as Toast
  *
  * 控件有状态，就地变形而不是叠加多个窗口：
  * - 空闲态：42dp 透明底雕雕 Logo 悬浮球，点击展开指挥面板，拖动可移动并自动贴边（位置会记住）；
- * - 运行态：42dp 高深藏青灵动胶囊，显示任务名、队列进度、暂停/继续与停止按钮；独立定位，
+ * - 运行态：171×28dp 深藏青灵动胶囊，显示任务名、队列进度、暂停/继续与停止按钮；独立定位，
  *   首次开始任务时出现在左下角，可拖动到任意位置且不自动贴边，位置单独记住。
  *
  * 展开面板（340dp / 20dp 大圆角）升级为三段式顶栏「任务 | 分组 | 工具」，
@@ -74,8 +76,8 @@ object FloatyManager {
     private const val BALL_SIZE_DP = 42
 
     /** 运行态灵动胶囊尺寸 */
-    private const val RUNNING_BAR_WIDTH_DP = 256
-    private const val RUNNING_BAR_MIN_HEIGHT_DP = 42
+    private const val RUNNING_BAR_WIDTH_DP = 171
+    private const val RUNNING_BAR_MIN_HEIGHT_DP = 28
 
     // 配色：100% 沿用 AppPalette 雾蓝暖白精确色板
     private const val COLOR_BG = AppPalette.SURFACE
@@ -189,6 +191,11 @@ object FloatyManager {
 
     /** 运行条上的「停止」按钮：触摸事件统一由胶囊处理，避免从停止区域起手拖动时被当成点击 */
     private var runningStopView: View? = null
+
+    /** 胶囊统一触摸状态机与按压按钮引用（防止视图重建或拖动误触发）。 */
+    private val touchTracker = CapsuleTouchTracker()
+    private var downButtonView: View? = null
+    private var capsuleOverlayTouchHeld = false
 
     /** 点击停止按钮时的回调。 */
     @Volatile
@@ -332,7 +339,16 @@ object FloatyManager {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val density = context.resources.displayMetrics.density
 
-        val capsule = LinearLayout(context).apply {
+        val capsule = object : LinearLayout(context) {
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
+
+            override fun onDetachedFromWindow() {
+                super.onDetachedFromWindow()
+                setCapsuleOverlayTouch(false)
+                downButtonView = null
+                touchTracker.reset()
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             // 背景/内边距按状态在 renderCapsule 中设置。
@@ -357,59 +373,62 @@ object FloatyManager {
             y = posY
         )
 
-        // 空闲球和运行横条都可拖动；停止按钮由子视图处理点击。
-        var downX = 0f
-        var downY = 0f
-        var startX = 0
-        var startY = 0
-        var moved = false
-        var runningOnDown = false
+        // 空闲球和运行横条都可拖动；控制按钮点击统一由胶囊状态机判定。
         // 用系统触摸阈值判定拖动：贴边球只剩半个圆可点，5px 的抖动太容易被当成拖动而重新贴边
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-        val slopSq = touchSlop * touchSlop
         capsule.setOnTouchListener { _, event ->
-            when (event.action) {
+            val pause = runningPauseView
+            val stop = runningStopView
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    runningOnDown = runningTask != null
-                    downX = event.rawX
-                    downY = event.rawY
-                    startX = params.x
-                    startY = params.y
-                    moved = false
-                    // 从「暂停/继续」或「停止」按钮起手时先给按压反馈；真正触发要等抬手且没有发生拖动。
+                    val idx = event.actionIndex
+                    val rx = rawXOf(event, idx)
+                    val ry = rawYOf(event, idx)
                     val isRunning = runningTask != null
-                    runningPauseView?.let { pause ->
-                        pause.isPressed = isRunning && isPointInsideView(pause, event.rawX, event.rawY)
+                    val injected = isRunning && GestureClient.isInjectedTouchNear(rx, ry)
+                    val hit = if (isRunning) hitRunningButton(capsule, rx, ry) else RunningBarButton.NONE
+                    val candidate = touchTracker.onDown(
+                        pointerId = event.getPointerId(idx),
+                        rawX = rx,
+                        rawY = ry,
+                        startX = params.x,
+                        startY = params.y,
+                        isRunning = isRunning,
+                        hitButton = hit,
+                        isInjectedTouch = injected
+                    )
+                    downButtonView = when (candidate) {
+                        RunningBarButton.PAUSE -> pause
+                        RunningBarButton.STOP -> stop
+                        RunningBarButton.NONE -> null
                     }
-                    runningStopView?.let { stop ->
-                        stop.isPressed = isRunning && isPointInsideView(stop, event.rawX, event.rawY)
-                    }
+                    pause?.isPressed = candidate == RunningBarButton.PAUSE
+                    stop?.isPressed = candidate == RunningBarButton.STOP
+                    if (isRunning && !injected) setCapsuleOverlayTouch(true)
+                    true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    touchTracker.onPointerDown()
+                    downButtonView = null
+                    pause?.isPressed = false
+                    stop?.isPressed = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - downX).toInt()
-                    val dy = (event.rawY - downY).toInt()
-                    if (moved || dx * dx + dy * dy > slopSq) {
-                        moved = true
-                        // 一旦进入拖动就取消按钮的按压态，松手也不会触发点击。
-                        runningPauseView?.isPressed = false
-                        runningStopView?.isPressed = false
-                        if (runningOnDown) {
-                            val screenNow = realScreenSize(context)
-                            val barW = runningBarWidth(context, screenNow.x)
-                            val barH = capsule.height.takeIf { it > 0 } ?: capsule.minimumHeight
-                            params.x = FloatyGeometry.clampX(startX + dx, barW, screenNow.x)
-                            val bottom = runningBarBottom(context, capsule, screenNow.y)
-                            params.y = FloatyGeometry.clampY(startY + dy, barH, bottom)
-                        } else {
-                            hideTaskPanel()
-                            val screenNow = realScreenSize(context)
-                            val viewW = stagedViewW(context)
-                            val viewH = capsule.height.takeIf { it > 0 } ?: viewW
-                            // 拖动中允许略微探出屏外（保持贴边半隐藏形态），但不允许整颗丢出屏幕
-                            params.x = FloatyGeometry.clampDragX(startX + dx, viewW, screenNow.x)
-                            params.y = FloatyGeometry.clampY(startY + dy, viewH, screenNow.y)
-                        }
+                    val idx = event.findPointerIndex(touchTracker.activePointerId)
+                    if (idx < 0) return@setOnTouchListener true
+                    val outcome = touchTracker.onMove(rawXOf(event, idx), rawYOf(event, idx), touchSlop)
+                    if (outcome.dragging) {
+                        // 一旦进入拖动就取消按钮的按压态和候选引用，松手也不会触发点击。
+                        downButtonView = null
+                        pause?.isPressed = false
+                        stop?.isPressed = false
+                        val runningDrag = touchTracker.runningOnDown
+                        if (!runningDrag) hideTaskPanel()
+                        applyDragOffset(
+                            context, capsule, params, runningDrag,
+                            touchTracker.startX, touchTracker.startY, outcome.dx, outcome.dy
+                        )
                         try {
                             wm.updateViewLayout(capsule, params)
                         } catch (_: Exception) {
@@ -417,39 +436,94 @@ object FloatyManager {
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    val pause = runningPauseView
-                    val stop = runningStopView
-                    when {
-                        moved -> settleAfterDrag(context, wm, capsule, params)
-                        // 运行态点击横条：只有「暂停/继续」和「停止」按钮区域在未拖动时触发，
-                        // 其余区域不再展开任何面板，只保留拖动与控制按钮。
-                        runningOnDown || runningTask != null -> {
-                            if (runningOnDown && runningTask != null) {
-                                when {
-                                    pause != null && isPointInsideView(pause, event.rawX, event.rawY) ->
-                                        pause.performClick()
-                                    stop != null && isPointInsideView(stop, event.rawX, event.rawY) ->
-                                        stop.performClick()
-                                }
-                            }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val liftedIdx = event.actionIndex
+                    val liftedId = event.getPointerId(liftedIdx)
+                    if (liftedId == touchTracker.activePointerId) {
+                        val fallbackIdx = (0 until event.pointerCount).firstOrNull { it != liftedIdx }
+                        if (fallbackIdx != null) {
+                            touchTracker.onPointerUpSwitch(
+                                newPointerId = event.getPointerId(fallbackIdx),
+                                newRawX = rawXOf(event, fallbackIdx),
+                                newRawY = rawYOf(event, fallbackIdx),
+                                currentX = params.x,
+                                currentY = params.y
+                            )
+                        } else {
+                            touchTracker.onPointerDown()
                         }
-                        // 半隐藏贴边第一次点击：先完整弹出，下一次点击才展开面板
-                        popOutIfDocked(context, wm, capsule, params) -> Unit
-                        else -> toggleTaskPanel(context, wm)
+                    } else {
+                        touchTracker.onPointerDown()
                     }
+                    downButtonView = null
                     pause?.isPressed = false
                     stop?.isPressed = false
-                    runningOnDown = false
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    setCapsuleOverlayTouch(false)
+                    val idx = event.findPointerIndex(touchTracker.activePointerId)
+                        .takeIf { it >= 0 } ?: event.actionIndex
+                    val rx = rawXOf(event, idx)
+                    val ry = rawYOf(event, idx)
+                    val wasRunningOnDown = touchTracker.runningOnDown
+                    val savedStartX = touchTracker.startX
+                    val savedStartY = touchTracker.startY
+                    val isRunningNow = runningTask != null
+                    val upHit = if (isRunningNow) hitRunningButton(capsule, rx, ry) else RunningBarButton.NONE
+                    val sameButtonView = when (upHit) {
+                        RunningBarButton.PAUSE -> downButtonView === pause
+                        RunningBarButton.STOP -> downButtonView === stop
+                        RunningBarButton.NONE -> false
+                    }
+                    val action = touchTracker.onUp(
+                        rawX = rx,
+                        rawY = ry,
+                        currentX = params.x,
+                        currentY = params.y,
+                        touchSlop = touchSlop,
+                        isRunningNow = isRunningNow,
+                        upHitButton = upHit,
+                        sameButtonView = sameButtonView
+                    )
+                    downButtonView = null
+                    pause?.isPressed = false
+                    stop?.isPressed = false
+                    when (action) {
+                        is CapsuleUpAction.SettleDrag -> {
+                            if (action.applyFinalOffset) {
+                                applyDragOffset(
+                                    context, capsule, params, wasRunningOnDown,
+                                    savedStartX, savedStartY, action.dx, action.dy
+                                )
+                            }
+                            settleAfterDrag(context, wm, capsule, params)
+                        }
+                        CapsuleUpAction.ClickPause -> {
+                            capsule.playSoundEffect(SoundEffectConstants.CLICK)
+                            onPauseToggleClicked?.invoke()
+                        }
+                        CapsuleUpAction.ClickStop -> {
+                            capsule.playSoundEffect(SoundEffectConstants.CLICK)
+                            onStopClicked?.invoke()
+                        }
+                        CapsuleUpAction.ClickIdleBall -> {
+                            // 半隐藏贴边第一次点击：先完整弹出，下一次点击才展开面板
+                            if (!popOutIfDocked(context, wm, capsule, params)) {
+                                toggleTaskPanel(context, wm)
+                            }
+                        }
+                        CapsuleUpAction.Ignore -> Unit
+                    }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    setCapsuleOverlayTouch(false)
+                    downButtonView = null
+                    pause?.isPressed = false
+                    stop?.isPressed = false
                     // 手势被系统打断（来电/通知栏/多指）：收回到合法位置，避免悬浮球留在屏幕外找不回来
-                    if (moved) settleAfterDrag(context, wm, capsule, params)
-                    moved = false
-                    runningPauseView?.isPressed = false
-                    runningStopView?.isPressed = false
-                    runningOnDown = false
+                    if (touchTracker.onCancel()) settleAfterDrag(context, wm, capsule, params)
                     true
                 }
                 else -> false
@@ -473,6 +547,9 @@ object FloatyManager {
 
     /** 隐藏悬浮控件（含面板；面板收起时不恢复球，因为整体都要隐藏） */
     fun hideLauncher(context: Context? = null, stopKeepAlive: Boolean = true) {
+        setCapsuleOverlayTouch(false)
+        downButtonView = null
+        touchTracker.reset()
         screenshotVisibility = null
         startingFromPanel = false
         hideTaskPanel(restoreBall = false)
@@ -584,6 +661,8 @@ object FloatyManager {
 
     /** 回到空闲态（任务结束/停止后调用） */
     fun clearRunning(context: Context) {
+        setCapsuleOverlayTouch(false)
+        downButtonView = null
         startingFromPanel = false
         // 先移除运行窗口，避免普通 Logo 在任务名称的旧窗口位置短暂显示。
         detachCapsuleForTransition()
@@ -626,6 +705,8 @@ object FloatyManager {
         capsule.removeAllViews()
         runningPauseView = null
         runningStopView = null
+        downButtonView = null
+        touchTracker.clearButtonCandidate()
         val task = runningTask
         if (task == null) {
             capsuleParams?.let { params ->
@@ -790,29 +871,29 @@ object FloatyManager {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = (RUNNING_BAR_MIN_HEIGHT_DP * d).toInt()
             alpha = 1f
-            elevation = 10 * d
-            background = roundedBackground(COLOR_INVERSE, 21 * d, d, COLOR_INVERSE_STROKE)
-            setPadding((12 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
+            elevation = 8 * d
+            background = roundedBackground(COLOR_INVERSE, 14 * d, d, COLOR_INVERSE_STROKE)
+            setPadding((8 * d).toInt(), (3 * d).toInt(), (5 * d).toInt(), (3 * d).toInt())
             contentDescription = null
             addView(
                 View(context).apply {
-                    background = roundedBackground(if (runningPaused) COLOR_INVERSE_ACCENT else COLOR_ACTIVE_DOT, 4 * d, 0f, 0)
+                    background = roundedBackground(if (runningPaused) COLOR_INVERSE_ACCENT else COLOR_ACTIVE_DOT, 3 * d, 0f, 0)
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 },
-                LinearLayout.LayoutParams((8 * d).toInt(), (8 * d).toInt()).apply {
-                    marginEnd = (7 * d).toInt()
+                LinearLayout.LayoutParams((6 * d).toInt(), (6 * d).toInt()).apply {
+                    marginEnd = (5 * d).toInt()
                 }
             )
             runningProgress?.let { progress ->
-                addView(textView(context, "[$progress]", 11f, COLOR_INVERSE_SUBTLE).apply {
+                addView(textView(context, "[$progress]", 9.5f, COLOR_INVERSE_SUBTLE).apply {
                     isSingleLine = true
                     includeFontPadding = false
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = (4 * d).toInt()
+                    marginEnd = (3 * d).toInt()
                 })
             }
             addView(
-                textView(context, task, 13f, COLOR_ON_PRIMARY).apply {
+                textView(context, task, 11f, COLOR_ON_PRIMARY).apply {
                     typeface = Typeface.DEFAULT_BOLD
                     includeFontPadding = false
                     isSingleLine = true
@@ -826,50 +907,48 @@ object FloatyManager {
             val pauseView = textView(
                 context,
                 if (runningPaused) "继续" else "暂停",
-                12f,
+                10f,
                 COLOR_ON_PRIMARY
             ).apply {
                 gravity = Gravity.CENTER
                 typeface = Typeface.DEFAULT_BOLD
                 isSingleLine = true
                 includeFontPadding = false
-                minimumHeight = (30 * d).toInt()
-                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                minimumHeight = (22 * d).toInt()
+                setPadding((6 * d).toInt(), 0, (6 * d).toInt(), 0)
                 background = panelTouchBackground(
-                    roundedBackground(if (runningPaused) COLOR_PRIMARY else COLOR_INVERSE_BTN_BG, 10 * d, 0f, 0)
+                    roundedBackground(if (runningPaused) COLOR_PRIMARY else COLOR_INVERSE_BTN_BG, 8 * d, 0f, 0)
                 )
                 contentDescription = if (runningPaused) "继续任务" else "暂停任务"
-                isFocusable = true
-                setOnClickListener { onPauseToggleClicked?.invoke() }
-                // 同停止按钮：点击由外层胶囊统一判定，拖动时不会误触暂停/继续。
+                // 点击统一由外层胶囊状态机判定：子视图不可点击/聚焦，防止 OEM 或误触绕过拖动检测。
                 isClickable = false
+                isFocusable = false
             }
             runningPauseView = pauseView
             addView(
                 pauseView,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = (8 * d).toInt()
+                    marginStart = (5 * d).toInt()
                 }
             )
-            val stopView = textView(context, "停止", 12f, COLOR_ON_PRIMARY).apply {
+            val stopView = textView(context, "停止", 10f, COLOR_ON_PRIMARY).apply {
                 gravity = Gravity.CENTER
                 typeface = Typeface.DEFAULT_BOLD
                 isSingleLine = true
                 includeFontPadding = false
-                minimumHeight = (30 * d).toInt()
-                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
-                background = panelTouchBackground(roundedBackground(COLOR_STOP, 10 * d, 0f, 0))
+                minimumHeight = (22 * d).toInt()
+                setPadding((6 * d).toInt(), 0, (6 * d).toInt(), 0)
+                background = panelTouchBackground(roundedBackground(COLOR_STOP, 8 * d, 0f, 0))
                 contentDescription = "停止任务"
-                isFocusable = true
-                setOnClickListener { onStopClicked?.invoke() }
-                // 点击由外层胶囊统一判定：子视图不消费触摸，从停止区域起手拖动也能移动运行条。
+                // 点击统一由外层胶囊状态机判定：子视图不可点击/聚焦，防止从停止区域起手拖动误触停止。
                 isClickable = false
+                isFocusable = false
             }
             runningStopView = stopView
             addView(
                 stopView,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = (5 * d).toInt()
+                    marginStart = (4 * d).toInt()
                 }
             )
         }
@@ -897,12 +976,60 @@ object FloatyManager {
         if (strokePx > 0f) setStroke(strokePx.toInt().coerceAtLeast(1), strokeColor)
     }
 
-    /** 判断屏幕坐标（rawX/rawY）是否落在指定视图内，用于运行条点击区域的命中检测。 */
-    private fun isPointInsideView(view: View, rawX: Float, rawY: Float): Boolean {
-        val location = IntArray(2)
-        view.getLocationOnScreen(location)
-        return rawX >= location[0] && rawX < location[0] + view.width &&
-            rawY >= location[1] && rawY < location[1] + view.height
+    /** 判断屏幕坐标（rawX/rawY）是否命中运行条上的控制按钮：水平按按钮自身边界，垂直放宽至整条胶囊高度以改善紧凑高度下的点按体验。 */
+    private fun isRunningButtonHit(capsule: View, button: View, rawX: Float, rawY: Float): Boolean {
+        val buttonLoc = IntArray(2)
+        button.getLocationOnScreen(buttonLoc)
+        if (rawX < buttonLoc[0] || rawX >= buttonLoc[0] + button.width) return false
+        val capsuleLoc = IntArray(2)
+        capsule.getLocationOnScreen(capsuleLoc)
+        return rawY >= capsuleLoc[1] && rawY < capsuleLoc[1] + capsule.height
+    }
+
+    private fun setCapsuleOverlayTouch(active: Boolean) {
+        if (capsuleOverlayTouchHeld == active) return
+        capsuleOverlayTouchHeld = active
+        GestureClient.setOverlayTouchActive(active)
+    }
+
+    private fun rawXOf(event: MotionEvent, pointerIndex: Int): Float =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) event.getRawX(pointerIndex) else event.rawX
+
+    private fun rawYOf(event: MotionEvent, pointerIndex: Int): Float =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) event.getRawY(pointerIndex) else event.rawY
+
+    private fun hitRunningButton(capsule: View, rawX: Float, rawY: Float): RunningBarButton {
+        val pause = runningPauseView
+        if (pause != null && isRunningButtonHit(capsule, pause, rawX, rawY)) return RunningBarButton.PAUSE
+        val stop = runningStopView
+        if (stop != null && isRunningButtonHit(capsule, stop, rawX, rawY)) return RunningBarButton.STOP
+        return RunningBarButton.NONE
+    }
+
+    private fun applyDragOffset(
+        context: Context,
+        capsule: View,
+        params: WindowManager.LayoutParams,
+        running: Boolean,
+        startX: Int,
+        startY: Int,
+        dx: Int,
+        dy: Int
+    ) {
+        val screenNow = realScreenSize(context)
+        if (running) {
+            val barW = runningBarWidth(context, screenNow.x)
+            val barH = capsule.height.takeIf { it > 0 } ?: capsule.minimumHeight
+            params.x = FloatyGeometry.clampX(startX + dx, barW, screenNow.x)
+            val bottom = runningBarBottom(context, capsule, screenNow.y)
+            params.y = FloatyGeometry.clampY(startY + dy, barH, bottom)
+        } else {
+            val viewW = stagedViewW(context)
+            val viewH = capsule.height.takeIf { it > 0 } ?: viewW
+            // 拖动中允许略微探出屏外（保持贴边半隐藏形态），但不允许整颗丢出屏幕
+            params.x = FloatyGeometry.clampDragX(startX + dx, viewW, screenNow.x)
+            params.y = FloatyGeometry.clampY(startY + dy, viewH, screenNow.y)
+        }
     }
 
     /** 按钮和任务格子使用有界水波纹，让点选反馈与圆角轮廓一致。 */
@@ -944,7 +1071,7 @@ object FloatyManager {
     ) {
         val screen = realScreenSize(context)
         val viewW = stagedViewW(context)
-        val viewH = view.height.takeIf { it > 0 } ?: viewW
+        val viewH = view.height.takeIf { it > 0 } ?: view.minimumHeight.takeIf { it > 0 } ?: viewW
         val autoSnap = isAutoSnapEnabled(context)
         if (runningTask != null) {
             // 运行横条独立定位、不参与贴边：松手停在哪里就是哪里，只钳回屏内。

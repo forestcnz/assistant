@@ -117,6 +117,7 @@ object ScriptEngine {
 
     /** 请求中断当前正在运行的脚本（由 ScriptRunner.stop 调用） */
     fun cancel() {
+        GestureClient.cancelPendingWait()
         activeSession?.cancel()
     }
 

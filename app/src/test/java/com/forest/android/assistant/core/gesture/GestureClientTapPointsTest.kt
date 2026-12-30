@@ -62,4 +62,71 @@ class GestureClientTapPointsTest {
         val normalized = normalizeStrokePoints(swipe)
         assertEquals(listOf(0f to 100f, 200f to 0f, 450f to 600f), normalized)
     }
+
+    @Test
+    fun awaitOverlayTouchIdleBlocksUntilReleasedAndSettles() {
+        GestureClient.resetTouchGuardForTest()
+        try {
+            GestureClient.setOverlayTouchActive(true)
+            val entered = java.util.concurrent.CountDownLatch(1)
+            val finished = java.util.concurrent.CountDownLatch(1)
+            val result = java.util.concurrent.atomic.AtomicBoolean(false)
+            val waiter = Thread {
+                entered.countDown()
+                result.set(GestureClient.awaitOverlayTouchIdle(maxWaitMs = 2_000L, settleMs = 40L))
+                finished.countDown()
+            }
+            waiter.start()
+            assertTrue(entered.await(500, java.util.concurrent.TimeUnit.MILLISECONDS))
+            org.junit.Assert.assertFalse(finished.await(80, java.util.concurrent.TimeUnit.MILLISECONDS))
+
+            GestureClient.setOverlayTouchActive(false)
+            assertTrue(finished.await(1_000, java.util.concurrent.TimeUnit.MILLISECONDS))
+            assertTrue(result.get())
+        } finally {
+            GestureClient.resetTouchGuardForTest()
+        }
+    }
+
+    @Test
+    fun cancelPendingWaitWakesBlockedGestureWaitImmediately() {
+        GestureClient.resetTouchGuardForTest()
+        try {
+            GestureClient.setOverlayTouchActive(true)
+            val entered = java.util.concurrent.CountDownLatch(1)
+            val finished = java.util.concurrent.CountDownLatch(1)
+            val result = java.util.concurrent.atomic.AtomicBoolean(true)
+            val waiter = Thread {
+                entered.countDown()
+                result.set(GestureClient.awaitOverlayTouchIdle(maxWaitMs = 5_000L, settleMs = 60L))
+                finished.countDown()
+            }
+            waiter.start()
+            assertTrue(entered.await(500, java.util.concurrent.TimeUnit.MILLISECONDS))
+            Thread.sleep(30)
+
+            GestureClient.cancelPendingWait()
+            assertTrue(finished.await(1_000, java.util.concurrent.TimeUnit.MILLISECONDS))
+            org.junit.Assert.assertFalse(result.get())
+        } finally {
+            GestureClient.resetTouchGuardForTest()
+        }
+    }
+
+    @Test
+    fun withInjectedRegionMarksNearbyPointsAndIgnoresDistantPoints() {
+        GestureClient.resetTouchGuardForTest()
+        try {
+            GestureClient.withInjectedRegion(listOf(300f to 600f, 301f to 600f), graceMs = 150L) {
+                assertTrue(GestureClient.isInjectedTouchNear(310f, 610f))
+                org.junit.Assert.assertFalse(GestureClient.isInjectedTouchNear(500f, 600f))
+            }
+            // Still within grace window right after block exits
+            assertTrue(GestureClient.isInjectedTouchNear(305f, 605f))
+            Thread.sleep(200)
+            org.junit.Assert.assertFalse(GestureClient.isInjectedTouchNear(305f, 605f))
+        } finally {
+            GestureClient.resetTouchGuardForTest()
+        }
+    }
 }

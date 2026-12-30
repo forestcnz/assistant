@@ -103,4 +103,128 @@ class FloatyGeometryTest {
         // 控件比屏幕还高时退化为 0，不能出现负值
         assertEquals(0, FloatyGeometry.clampY(10, 2000, screenH))
     }
+
+    @Test
+    fun dragStartingAndEndingOnStopSettlesWithoutStopping() {
+        val tracker = CapsuleTouchTracker()
+        val candidate = tracker.onDown(
+            pointerId = 0, rawX = 500f, rawY = 900f, startX = 100, startY = 880,
+            isRunning = true, hitButton = RunningBarButton.STOP, isInjectedTouch = false
+        )
+        assertEquals(RunningBarButton.STOP, candidate)
+        val move = tracker.onMove(rawX = 540f, rawY = 905f, touchSlop = 24)
+        assertEquals(CapsuleMoveResult(dragging = true, dx = 40, dy = 5), move)
+        val action = tracker.onUp(
+            rawX = 540f, rawY = 905f, currentX = 140, currentY = 885, touchSlop = 24,
+            isRunningNow = true, upHitButton = RunningBarButton.STOP, sameButtonView = true
+        )
+        assertEquals(CapsuleUpAction.SettleDrag(dx = 40, dy = 5, applyFinalOffset = true), action)
+    }
+
+    @Test
+    fun fastFlickCrossingSlopOnUpSettlesWithoutStopping() {
+        val tracker = CapsuleTouchTracker()
+        tracker.onDown(
+            pointerId = 0, rawX = 500f, rawY = 900f, startX = 100, startY = 880,
+            isRunning = true, hitButton = RunningBarButton.STOP, isInjectedTouch = false
+        )
+        val action = tracker.onUp(
+            rawX = 530f, rawY = 900f, currentX = 100, currentY = 880, touchSlop = 24,
+            isRunningNow = true, upHitButton = RunningBarButton.STOP, sameButtonView = true
+        )
+        assertEquals(CapsuleUpAction.SettleDrag(dx = 30, dy = 0, applyFinalOffset = false), action)
+    }
+
+    @Test
+    fun slightDriftFromTitleOrPauseOntoStopIsIgnored() {
+        val fromTitle = CapsuleTouchTracker()
+        fromTitle.onDown(0, 400f, 900f, 100, 880, true, RunningBarButton.NONE, false)
+        assertEquals(
+            CapsuleUpAction.Ignore,
+            fromTitle.onUp(405f, 900f, 100, 880, 24, true, RunningBarButton.STOP, sameButtonView = false)
+        )
+
+        val fromPause = CapsuleTouchTracker()
+        fromPause.onDown(0, 460f, 900f, 100, 880, true, RunningBarButton.PAUSE, false)
+        assertEquals(
+            CapsuleUpAction.Ignore,
+            fromPause.onUp(470f, 900f, 100, 880, 24, true, RunningBarButton.STOP, sameButtonView = false)
+        )
+    }
+
+    @Test
+    fun multiTouchAndPointerSwitchNeverTriggerStop() {
+        val tracker = CapsuleTouchTracker()
+        tracker.onDown(0, 500f, 900f, 100, 880, true, RunningBarButton.STOP, false)
+        tracker.onPointerDown()
+        assertEquals(
+            CapsuleUpAction.Ignore,
+            tracker.onUp(500f, 900f, 100, 880, 24, true, RunningBarButton.STOP, sameButtonView = true)
+        )
+
+        tracker.onDown(0, 500f, 900f, 100, 880, true, RunningBarButton.STOP, false)
+        tracker.onPointerUpSwitch(1, 500f, 900f, 100, 880)
+        assertEquals(1, tracker.activePointerId)
+        assertEquals(
+            CapsuleUpAction.Ignore,
+            tracker.onUp(500f, 900f, 100, 880, 24, true, RunningBarButton.STOP, sameButtonView = true)
+        )
+    }
+
+    @Test
+    fun rebuiltButtonViewAndInjectedTouchAreIgnored() {
+        val rebuilt = CapsuleTouchTracker()
+        rebuilt.onDown(0, 500f, 900f, 100, 880, true, RunningBarButton.STOP, false)
+        rebuilt.clearButtonCandidate()
+        assertEquals(
+            CapsuleUpAction.Ignore,
+            rebuilt.onUp(500f, 900f, 100, 880, 24, true, RunningBarButton.STOP, sameButtonView = false)
+        )
+
+        val injected = CapsuleTouchTracker()
+        assertEquals(
+            RunningBarButton.NONE,
+            injected.onDown(0, 500f, 900f, 100, 880, true, RunningBarButton.STOP, isInjectedTouch = true)
+        )
+        assertEquals(CapsuleMoveResult(false, 0, 0), injected.onMove(550f, 900f, 24))
+        assertEquals(
+            CapsuleUpAction.Ignore,
+            injected.onUp(500f, 900f, 100, 880, 24, true, RunningBarButton.STOP, sameButtonView = true)
+        )
+    }
+
+    @Test
+    fun genuineTapAndIdleBallAndStrayUpBehaveProperly() {
+        val tracker = CapsuleTouchTracker()
+        tracker.onDown(0, 500f, 900f, 100, 880, true, RunningBarButton.STOP, false)
+        assertEquals(
+            CapsuleUpAction.ClickStop,
+            tracker.onUp(504f, 903f, 100, 880, 24, true, RunningBarButton.STOP, sameButtonView = true)
+        )
+
+        tracker.onDown(0, 450f, 900f, 100, 880, true, RunningBarButton.PAUSE, false)
+        assertEquals(
+            CapsuleUpAction.ClickPause,
+            tracker.onUp(452f, 901f, 100, 880, 24, true, RunningBarButton.PAUSE, sameButtonView = true)
+        )
+
+        tracker.onDown(0, 50f, 500f, 10, 480, false, RunningBarButton.NONE, false)
+        assertEquals(
+            CapsuleUpAction.ClickIdleBall,
+            tracker.onUp(52f, 501f, 10, 480, 24, false, RunningBarButton.NONE, sameButtonView = false)
+        )
+
+        tracker.onDown(0, 50f, 500f, 10, 480, false, RunningBarButton.NONE, false)
+        assertEquals(CapsuleMoveResult(true, 40, 0), tracker.onMove(90f, 500f, 24))
+        assertEquals(
+            CapsuleUpAction.SettleDrag(40, 0, applyFinalOffset = true),
+            tracker.onUp(90f, 500f, 50, 480, 24, false, RunningBarButton.NONE, sameButtonView = false)
+        )
+
+        // Stray ACTION_UP without ACTION_DOWN
+        assertEquals(
+            CapsuleUpAction.Ignore,
+            tracker.onUp(500f, 900f, 100, 880, 24, true, RunningBarButton.STOP, sameButtonView = true)
+        )
+    }
 }

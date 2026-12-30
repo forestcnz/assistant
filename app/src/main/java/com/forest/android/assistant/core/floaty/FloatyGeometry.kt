@@ -85,3 +85,159 @@ internal object FloatyGeometry {
         else -> visibleX(viewW, screenW, side, margin)
     }
 }
+
+/** 运行态悬浮条上可触发的控制按钮类型。 */
+internal enum class RunningBarButton { NONE, PAUSE, STOP }
+
+/** 胶囊拖动移动判定结果。 */
+internal data class CapsuleMoveResult(val dragging: Boolean, val dx: Int, val dy: Int)
+
+/** 胶囊抬手后的唯一确定动作。 */
+internal sealed class CapsuleUpAction {
+    data class SettleDrag(val dx: Int, val dy: Int, val applyFinalOffset: Boolean) : CapsuleUpAction()
+    data object ClickPause : CapsuleUpAction()
+    data object ClickStop : CapsuleUpAction()
+    data object ClickIdleBall : CapsuleUpAction()
+    data object Ignore : CapsuleUpAction()
+}
+
+/**
+ * 悬浮胶囊触摸状态机（纯函数式逻辑，无 Android 依赖，便于单元测试）：
+ * 统一判定拖动与点击，杜绝从按钮起手拖动、快速甩动未跨过阈值、多指切换或视图重建误触发点击。
+ */
+internal class CapsuleTouchTracker {
+    var activePointerId: Int = -1
+        private set
+    var runningOnDown: Boolean = false
+        private set
+    var startX: Int = 0
+        private set
+    var startY: Int = 0
+        private set
+    var moved: Boolean = false
+        private set
+
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var multiTouch: Boolean = false
+    private var downButton: RunningBarButton = RunningBarButton.NONE
+    private var injectedOnDown: Boolean = false
+
+    fun onDown(
+        pointerId: Int,
+        rawX: Float,
+        rawY: Float,
+        startX: Int,
+        startY: Int,
+        isRunning: Boolean,
+        hitButton: RunningBarButton,
+        isInjectedTouch: Boolean
+    ): RunningBarButton {
+        activePointerId = pointerId
+        runningOnDown = isRunning
+        downX = rawX
+        downY = rawY
+        this.startX = startX
+        this.startY = startY
+        moved = false
+        multiTouch = false
+        injectedOnDown = isInjectedTouch
+        downButton = if (isRunning && !isInjectedTouch) hitButton else RunningBarButton.NONE
+        return downButton
+    }
+
+    fun onPointerDown() {
+        multiTouch = true
+        downButton = RunningBarButton.NONE
+    }
+
+    fun onMove(rawX: Float, rawY: Float, touchSlop: Int): CapsuleMoveResult {
+        if (activePointerId == -1 || injectedOnDown) return CapsuleMoveResult(false, 0, 0)
+        val dx = rawX - downX
+        val dy = rawY - downY
+        val slop = touchSlop.toFloat()
+        if (!moved && dx * dx + dy * dy > slop * slop) {
+            moved = true
+            downButton = RunningBarButton.NONE
+        }
+        return CapsuleMoveResult(moved, dx.toInt(), dy.toInt())
+    }
+
+    fun onPointerUpSwitch(
+        newPointerId: Int,
+        newRawX: Float,
+        newRawY: Float,
+        currentX: Int,
+        currentY: Int
+    ) {
+        multiTouch = true
+        downButton = RunningBarButton.NONE
+        activePointerId = newPointerId
+        downX = newRawX
+        downY = newRawY
+        startX = currentX
+        startY = currentY
+    }
+
+    fun onUp(
+        rawX: Float,
+        rawY: Float,
+        currentX: Int,
+        currentY: Int,
+        touchSlop: Int,
+        isRunningNow: Boolean,
+        upHitButton: RunningBarButton,
+        sameButtonView: Boolean
+    ): CapsuleUpAction {
+        if (activePointerId == -1 || injectedOnDown) {
+            reset()
+            return CapsuleUpAction.Ignore
+        }
+        val dx = rawX - downX
+        val dy = rawY - downY
+        val slop = touchSlop.toFloat()
+        val exceededSlop = dx * dx + dy * dy > slop * slop
+        val positionChanged = currentX != startX || currentY != startY
+        val wasDrag = moved || exceededSlop || positionChanged
+        val action = when {
+            wasDrag -> CapsuleUpAction.SettleDrag(dx.toInt(), dy.toInt(), applyFinalOffset = moved)
+            multiTouch -> CapsuleUpAction.Ignore
+            runningOnDown || isRunningNow -> when {
+                runningOnDown && isRunningNow && sameButtonView &&
+                    downButton == RunningBarButton.PAUSE && upHitButton == RunningBarButton.PAUSE ->
+                    CapsuleUpAction.ClickPause
+                runningOnDown && isRunningNow && sameButtonView &&
+                    downButton == RunningBarButton.STOP && upHitButton == RunningBarButton.STOP ->
+                    CapsuleUpAction.ClickStop
+                else -> CapsuleUpAction.Ignore
+            }
+            else -> CapsuleUpAction.ClickIdleBall
+        }
+        reset()
+        return action
+    }
+
+    fun onCancel(): Boolean {
+        val shouldSettle = moved && !injectedOnDown
+        reset()
+        return shouldSettle
+    }
+
+    fun clearButtonCandidate() {
+        downButton = RunningBarButton.NONE
+    }
+
+    fun reset() {
+        activePointerId = -1
+        runningOnDown = false
+        downX = 0f
+        downY = 0f
+        startX = 0
+        startY = 0
+        moved = false
+        multiTouch = false
+        downButton = RunningBarButton.NONE
+        injectedOnDown = false
+    }
+}
+

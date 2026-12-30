@@ -1146,6 +1146,7 @@ object TempScriptOverlay {
     }
 
     private fun stopRunInternal(message: String) {
+        GestureClient.cancelPendingWait()
         cancelRunScheduling()
         runToken++
         state = State.PICK
@@ -1927,6 +1928,18 @@ object TempScriptOverlay {
         /** 按下时命中的可点按钮；松手且未拖动时触发，拖动中会恢复透明度并取消点击。 */
         private var pressTarget: View? = null
         private var pressAlpha = 1f
+        private var overlayTouchMarked = false
+
+        private fun setOverlayTouch(active: Boolean) {
+            if (overlayTouchMarked == active) return
+            overlayTouchMarked = active
+            GestureClient.setOverlayTouchActive(active)
+        }
+
+        override fun onDetachedFromWindow() {
+            setOverlayTouch(false)
+            super.onDetachedFromWindow()
+        }
 
         init {
             orientation = LinearLayout.VERTICAL
@@ -1964,6 +1977,13 @@ object TempScriptOverlay {
             dragStartY = lp?.y ?: 0
             dragging = false
             // 整条底栏统一处理触摸：按钮不再单独消费事件，避免从「停止」等按钮上起手拖动时误触发点击
+            if (TempScriptOverlay.state == State.RUNNING) {
+                if (GestureClient.isInjectedTouchNear(rx, ry)) {
+                    pressTarget = null
+                    return
+                }
+                setOverlayTouch(true)
+            }
             pressTarget = findClickableIn(this, rx, ry)
             pressTarget?.let { target ->
                 pressAlpha = target.alpha
@@ -2054,6 +2074,7 @@ object TempScriptOverlay {
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
+                    setOverlayTouch(false)
                     val wasDragging = dragging
                     val target = pressTarget
                     if (wasDragging) applyDrag(event)
@@ -2068,6 +2089,7 @@ object TempScriptOverlay {
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    setOverlayTouch(false)
                     val wasDragging = dragging
                     if (wasDragging) applyDrag(event)
                     dragging = false
