@@ -64,21 +64,26 @@ import com.forest.android.assistant.core.flow.FlowSnippets
 import com.forest.android.assistant.core.flow.FlowTemplates
 import com.forest.android.assistant.core.task.TaskManager
 import com.forest.android.assistant.ui.ActionSheet
-import com.forest.android.assistant.ui.AppBackButton
 import com.forest.android.assistant.ui.AppIcon
 import com.forest.android.assistant.ui.AppPalette
+import com.forest.android.assistant.ui.AppPillSwitch
 import com.forest.android.assistant.ui.AppSheetDragHandle
+import com.forest.android.assistant.ui.AppTopBar
 import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
 import com.forest.android.assistant.ui.AssetThumbnail
+import com.forest.android.assistant.ui.CompactActionPill
 import com.forest.android.assistant.ui.ConfirmActionSheet
 import com.forest.android.assistant.ui.DesignField
 import com.forest.android.assistant.ui.DesignRow
 import com.forest.android.assistant.ui.EmptyState
 import com.forest.android.assistant.ui.InfoNotice
+import com.forest.android.assistant.ui.PillTone
 import com.forest.android.assistant.ui.ScriptTheme
 import com.forest.android.assistant.ui.SecondaryAction
 import com.forest.android.assistant.ui.SectionCard
+import com.forest.android.assistant.ui.SegmentedTabs
 import com.forest.android.assistant.ui.StatusBadge
+import com.forest.android.assistant.ui.WrapChoiceGroup
 import com.forest.android.assistant.ui.AppToast as Toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -617,68 +622,45 @@ class FlowEditorActivity : ComponentActivity() {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                Surface(color = MaterialTheme.colorScheme.background) {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background,
-                            titleContentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        navigationIcon = {
-                            AppBackButton(onClick = { requestFinish() }, modifier = Modifier.padding(start = 8.dp))
-                        },
-                        title = {
-                            Column(Modifier.padding(start = 8.dp)) {
-                                Text(if (templateId != null) "模板编辑" else "流程编辑",
-                                    fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "$editorName · " + when {
-                                        running && runState.paused -> "已暂停 · 只读"
-                                        running -> "运行中 · 只读"
-                                        draft.dirty -> "有未保存修改"
-                                        else -> "已保存"
-                                    },
-                                    fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        },
-                        actions = {
-                            val canSave = !running && !draft.saving
-                            Surface(
-                                color = if (canSave) Color(AppPalette.PRIMARY) else Color(AppPalette.SURFACE_CONTAINER),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.padding(end = 14.dp).height(32.dp)
-                            ) {
-                                Box(
-                                    Modifier.clickable(enabled = canSave) { save() }
-                                        .padding(horizontal = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        if (draft.saving) "保存中…" else if (templateId != null) "保存模板" else "保存",
-                                        fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
-                                        color = if (canSave) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    )
-                }
+                val canSave = !running && !draft.saving
+                AppTopBar(
+                    title = if (templateId != null) "模板编辑" else "流程编辑",
+                    subtitle = "$editorName · " + when {
+                        running && runState.paused -> "已暂停 · 只读"
+                        running -> "运行中 · 只读"
+                        draft.dirty -> "有未保存修改"
+                        else -> "已保存"
+                    },
+                    onBack = { requestFinish() },
+                    actions = {
+                        CompactActionPill(
+                            label = if (draft.saving) "保存中…" else if (templateId != null) "保存模板" else "保存",
+                            enabled = canSave,
+                            tone = if (draft.dirty || !canSave) PillTone.PRIMARY else PillTone.SOFT,
+                            onClick = { save() }
+                        )
+                    }
+                )
             }
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)) {
+            Column(Modifier.fillMaxSize().padding(padding).navigationBarsPadding()) {
                 val document = draft.document
                 if (document != null) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text("${document.stepCount()} 个步骤 · ${document.containerCount()} 个容器",
-                            fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        Text(
+                            "${document.stepCount()} 个步骤 · ${document.containerCount()} 个容器",
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
                         StatusBadge(if (running) "运行中" else "未运行", warning = running)
                     }
                 }
                 if (running) {
-                    Box(Modifier.padding(horizontal = 18.dp)) {
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                         InfoNotice("任务正在运行。为避免运行中的脚本与流程不一致，当前只能查看；停止后可继续编辑。",
                             warning = true, compact = true)
                     }
@@ -733,17 +715,28 @@ class FlowEditorActivity : ComponentActivity() {
                         }
                         if (!running && document != null && document.nodes.length() > 0) {
                             val activeTarget = dropTarget
-                            Text(
-                                if (draggingId != null) {
-                                    "拖动中 · 松开放置到：${activeTarget?.label ?: "有效步骤或容器位置"}"
-                                } else {
-                                    "长按步骤图标拖动排序，可拖入其他容器；折叠的容器请先展开"
-                                },
-                                fontSize = 8.8.sp, lineHeight = 12.sp,
-                                color = if (draggingId != null) Color(AppPalette.PRIMARY)
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 1.dp)
-                            )
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                                    .background(
+                                        Color(if (draggingId != null) AppPalette.PRIMARY_CONTAINER else AppPalette.SURFACE_CONTAINER),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    if (draggingId != null) {
+                                        "拖动中 · 松开放置到：${activeTarget?.label ?: "有效步骤或容器位置"}"
+                                    } else {
+                                        "长按步骤图标拖动排序，可跨容器拖入；点「⋮」打开操作菜单"
+                                    },
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    fontWeight = if (draggingId != null) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (draggingId != null) Color(AppPalette.PRIMARY)
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         LazyColumn(
                             state = listState,
@@ -884,7 +877,7 @@ class FlowEditorActivity : ComponentActivity() {
             verticalArrangement = Arrangement.Center) {
             IconTileLocal(R.drawable.ic_flow, warning = true)
             Text("无法打开流程", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 16.dp))
-            Text(message, fontSize = 12.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(message, fontSize = 13.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp, bottom = 18.dp))
             SecondaryAction("返回任务详情") { finish() }
         }
@@ -928,10 +921,10 @@ class FlowEditorActivity : ComponentActivity() {
                 .drawBehind {
                     // 子步骤左侧的虚线引导线，对应设计稿的容器缩进。
                     if (flat.depth > 0) {
-                        val x = (flat.depth * 14).dp.toPx() + 2.dp.toPx()
+                        val x = (flat.depth * 14).dp.toPx() + 4.dp.toPx()
                         drawLine(
                             guideColor, Offset(x, 0f), Offset(x, size.height),
-                            strokeWidth = 1.dp.toPx(),
+                            strokeWidth = 1.5.dp.toPx(),
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
                         )
                     }
@@ -952,15 +945,15 @@ class FlowEditorActivity : ComponentActivity() {
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 顶层显示序号，子步骤显示缩进圆点。
-            Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
                 if (flat.depth == 0) {
-                    Box(Modifier.size(17.dp).background(Color(AppPalette.SURFACE_CONTAINER), CircleShape),
+                    Box(Modifier.size(22.dp).background(Color(AppPalette.SURFACE_CONTAINER), CircleShape),
                         contentAlignment = Alignment.Center) {
-                        Text("${flat.number}", fontSize = 7.5.sp, fontWeight = FontWeight.Bold,
+                        Text("${flat.number}", fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                    Box(Modifier.size(5.dp).background(Color(AppPalette.OUTLINE), CircleShape))
+                    Box(Modifier.size(6.dp).background(Color(AppPalette.OUTLINE), CircleShape))
                 }
             }
             Surface(
@@ -971,17 +964,19 @@ class FlowEditorActivity : ComponentActivity() {
                     else -> MaterialTheme.colorScheme.surface
                 },
                 shadowElevation = if (isDragging) 6.dp else 0.dp,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(
                     if (isDragging) 1.5.dp else 1.dp,
                     if (isDragging) dropColor else MaterialTheme.colorScheme.outlineVariant
                 )
             ) {
-                Row(Modifier.padding(horizontal = 7.dp, vertical = 5.dp).alpha(if (enabled) 1f else .5f),
-                    verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.padding(horizontal = 9.dp, vertical = 8.dp).alpha(if (enabled) 1f else .56f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     // 长按图标拖动排序；普通点击仍进入步骤参数页。
                     Box(
-                        Modifier.size(32.dp)
+                        Modifier.size(36.dp)
                             .semantics {
                                 contentDescription = if (dragEnabled) "长按拖动步骤「$title」" else "步骤图标「$title」"
                             }
@@ -1000,35 +995,53 @@ class FlowEditorActivity : ComponentActivity() {
                             .clickable(enabled = !isDragging) { draft.editingId = id },
                         contentAlignment = Alignment.Center
                     ) {
-                        FlowIconTile(type, warning = !supported)
+                        FlowIconTile(type, warning = !supported, small = true)
                     }
                     Column(
-                        Modifier.weight(1f).clickable { draft.editingId = id }.padding(horizontal = 8.dp)
+                        Modifier.weight(1f).clickable { draft.editingId = id }.padding(horizontal = 9.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(title, fontSize = 10.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            Text(
+                                title,
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
                             if (!supported) {
-                                Text("只读", fontSize = 7.5.sp, color = Color(AppPalette.TERTIARY),
-                                    modifier = Modifier.padding(start = 5.dp)
+                                Text(
+                                    "只读",
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                    color = Color(AppPalette.TERTIARY),
+                                    modifier = Modifier.padding(start = 6.dp)
                                         .background(Color(AppPalette.TERTIARY_CONTAINER), RoundedCornerShape(50))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
                             }
                         }
-                        Text(summaryText, fontSize = 8.sp, lineHeight = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                        Text(
+                            summaryText,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
                     }
                     if (canFold) {
                         Box(
-                            Modifier.size(27.dp).clip(RoundedCornerShape(8.dp))
+                            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
                                 .clickable { toggleCollapsed(id) },
                             contentAlignment = Alignment.Center
                         ) {
                             AppIcon(
                                 R.drawable.ic_arrow,
                                 if (collapsed) "展开子步骤" else "收起子步骤",
-                                Modifier.size(13.dp).rotate(if (collapsed) 0f else 90f)
+                                Modifier.size(14.dp).rotate(if (collapsed) 0f else 90f)
                             )
                         }
                     }
@@ -1036,11 +1049,11 @@ class FlowEditorActivity : ComponentActivity() {
                         mutate { document -> document.setEnabled(id, value) }
                     }
                     Box(
-                        Modifier.size(27.dp).clip(RoundedCornerShape(8.dp))
+                        Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
                             .clickable { draft.actionId = id },
                         contentAlignment = Alignment.Center
                     ) {
-                        AppIcon(R.drawable.ic_more, "步骤操作", Modifier.size(15.dp))
+                        AppIcon(R.drawable.ic_more, "步骤操作", Modifier.size(17.dp))
                     }
                 }
             }
@@ -1049,12 +1062,23 @@ class FlowEditorActivity : ComponentActivity() {
 
     @Composable
     private fun FlowBranchLabel(label: String, depth: Int) {
-        Row(Modifier.fillMaxWidth().padding(start = (depth * 14 + 26).dp, top = 1.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(10.dp).height(1.dp).background(Color(AppPalette.OUTLINE_VARIANT)))
-            Text(label, fontSize = 8.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold,
-                letterSpacing = .8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 5.dp))
+        val warm = label == "如果"
+        val bg = if (warm) Color(AppPalette.TERTIARY_CONTAINER) else Color(AppPalette.SURFACE_CONTAINER)
+        val fg = if (warm) Color(AppPalette.TERTIARY) else MaterialTheme.colorScheme.onSurfaceVariant
+        Row(
+            Modifier.fillMaxWidth().padding(start = (depth * 14 + 26).dp, top = 2.dp, bottom = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(color = bg, shape = RoundedCornerShape(50)) {
+                Text(
+                    label,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fg,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                )
+            }
         }
     }
 
@@ -1065,32 +1089,40 @@ class FlowEditorActivity : ComponentActivity() {
         running: Boolean,
         isDropTarget: Boolean = false
     ) {
-        val outline = if (isDropTarget) Color(AppPalette.PRIMARY) else Color(AppPalette.OUTLINE_VARIANT)
-        val background = if (isDropTarget) Color(AppPalette.PRIMARY_CONTAINER) else Color.White.copy(alpha = .55f)
-        Row(Modifier.fillMaxWidth().padding(start = (depth * 14 + 22).dp)) {
+        val outline = if (isDropTarget) Color(AppPalette.PRIMARY) else Color(AppPalette.PRIMARY).copy(alpha = 0.42f)
+        val background = if (isDropTarget) Color(AppPalette.PRIMARY_CONTAINER) else Color(AppPalette.PRIMARY_CONTAINER).copy(alpha = 0.55f)
+        Row(Modifier.fillMaxWidth().padding(start = (depth * 14 + 26).dp)) {
             Row(
-                Modifier.weight(1f).heightIn(min = 31.dp)
-                    .background(background, RoundedCornerShape(10.dp))
+                Modifier.weight(1f).heightIn(min = 38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(background, RoundedCornerShape(12.dp))
                     .drawBehind {
                         drawRoundRect(
                             color = outline,
-                            cornerRadius = CornerRadius(10.dp.toPx()),
+                            cornerRadius = CornerRadius(12.dp.toPx()),
                             style = Stroke(
-                                width = if (isDropTarget) 2.dp.toPx() else 1.dp.toPx(),
+                                width = if (isDropTarget) 2.dp.toPx() else 1.5.dp.toPx(),
                                 pathEffect = if (isDropTarget) null
-                                else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                                else PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
                             )
                         )
                     }
                     .clickable(enabled = !running) { draft.insertTarget = target }
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AppIcon(R.drawable.ic_add, modifier = Modifier.size(12.dp))
+                CompositionLocalProvider(LocalContentColor provides Color(AppPalette.PRIMARY)) {
+                    AppIcon(R.drawable.ic_add, modifier = Modifier.size(15.dp))
+                }
                 Text(
                     if (target.parentId == null) "添加步骤" else "添加步骤 · ${target.label}",
-                    fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = Color(AppPalette.PRIMARY),
-                    modifier = Modifier.padding(start = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(AppPalette.PRIMARY),
+                    modifier = Modifier.padding(start = 6.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -1105,35 +1137,40 @@ class FlowEditorActivity : ComponentActivity() {
         isDropTarget: Boolean = false
     ) {
         val canAdd = !running && caseCount < 20
-        val outline = if (isDropTarget) Color(AppPalette.PRIMARY) else Color(AppPalette.OUTLINE_VARIANT)
-        val background = if (isDropTarget) Color(AppPalette.PRIMARY_CONTAINER) else Color.White.copy(alpha = .55f)
-        Row(Modifier.fillMaxWidth().padding(start = (depth * 14 + 22).dp)) {
+        val outline = if (isDropTarget) Color(AppPalette.PRIMARY) else Color(AppPalette.PRIMARY).copy(alpha = 0.42f)
+        val background = if (isDropTarget) Color(AppPalette.PRIMARY_CONTAINER) else Color(AppPalette.PRIMARY_CONTAINER).copy(alpha = 0.55f)
+        val fg = if (caseCount >= 20) MaterialTheme.colorScheme.onSurfaceVariant else Color(AppPalette.PRIMARY)
+        Row(Modifier.fillMaxWidth().padding(start = (depth * 14 + 26).dp)) {
             Row(
-                Modifier.weight(1f).heightIn(min = 31.dp)
-                    .background(background, RoundedCornerShape(10.dp))
+                Modifier.weight(1f).heightIn(min = 38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(background, RoundedCornerShape(12.dp))
                     .drawBehind {
                         drawRoundRect(
                             color = outline,
-                            cornerRadius = CornerRadius(10.dp.toPx()),
+                            cornerRadius = CornerRadius(12.dp.toPx()),
                             style = Stroke(
-                                width = if (isDropTarget) 2.dp.toPx() else 1.dp.toPx(),
+                                width = if (isDropTarget) 2.dp.toPx() else 1.5.dp.toPx(),
                                 pathEffect = if (isDropTarget) null
-                                else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+                                else PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
                             )
                         )
                     }
                     .alpha(if (caseCount >= 20) .55f else 1f)
                     .clickable(enabled = canAdd) { addSwitchCase(switchId) }
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AppIcon(R.drawable.ic_add, modifier = Modifier.size(12.dp))
+                CompositionLocalProvider(LocalContentColor provides fg) {
+                    AppIcon(R.drawable.ic_add, modifier = Modifier.size(15.dp))
+                }
                 Text(
                     if (caseCount >= 20) "命中分支已达上限（20）" else "添加命中分支",
-                    fontSize = 9.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (caseCount >= 20) MaterialTheme.colorScheme.onSurfaceVariant else Color(AppPalette.PRIMARY),
-                    modifier = Modifier.padding(start = 5.dp),
+                    color = fg,
+                    modifier = Modifier.padding(start = 6.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1160,43 +1197,58 @@ class FlowEditorActivity : ComponentActivity() {
         }
         ModalBottomSheet(
             onDismissRequest = { draft.insertTarget = null },
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             dragHandle = { AppSheetDragHandle() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Text("添加步骤", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text("插入到 · ${target.label}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp))
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FlowModuleCatalog.Category.entries.forEach { category ->
-                        FilterChip(
-                            selected = libraryTab == FlowLibraryTab.MODULES && draft.libraryCategory == category,
-                            onClick = {
-                                libraryTab = FlowLibraryTab.MODULES
-                                draft.libraryCategory = category
-                            },
-                            colors = flowFilterChipColors(),
-                            label = { Text(category.label, fontSize = 10.sp) }
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("添加步骤", fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "插入到 · ${target.label}",
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp)
                         )
                     }
-                    FilterChip(
-                        selected = libraryTab == FlowLibraryTab.TEMPLATES,
-                        onClick = { libraryTab = FlowLibraryTab.TEMPLATES },
-                        colors = flowFilterChipColors(),
-                        label = { Text("常用模板", fontSize = 10.sp) }
-                    )
-                    FilterChip(
-                        selected = libraryTab == FlowLibraryTab.SNIPPETS,
-                        onClick = { libraryTab = FlowLibraryTab.SNIPPETS },
-                        colors = flowFilterChipColors(),
-                        label = { Text("代码片段", fontSize = 10.sp) }
-                    )
+                    Box(
+                        Modifier.size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color(AppPalette.SURFACE_CONTAINER))
+                            .clickable { draft.insertTarget = null },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("✕", fontSize = 13.sp, color = Color(AppPalette.ON_SURFACE_VARIANT))
+                    }
                 }
-                Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())
-                    .padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Spacer(Modifier.height(12.dp))
+                SegmentedTabs(
+                    options = listOf("基础模块", "常用模板", "代码片段"),
+                    selectedIndex = libraryTab.ordinal
+                ) { index ->
+                    libraryTab = FlowLibraryTab.entries[index]
+                }
+                if (libraryTab == FlowLibraryTab.MODULES) {
+                    Box(Modifier.padding(top = 10.dp)) {
+                        WrapChoiceGroup(
+                            options = FlowModuleCatalog.Category.entries.map { it.name to it.label },
+                            selected = draft.libraryCategory.name,
+                            onSelect = { name ->
+                                draft.libraryCategory = FlowModuleCatalog.Category.valueOf(name)
+                            }
+                        )
+                    }
+                }
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())
+                        .padding(top = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     when (libraryTab) {
                         FlowLibraryTab.SNIPPETS -> when {
                             draft.snippetsLoading -> Row(
@@ -1204,30 +1256,27 @@ class FlowEditorActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp,
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
                                     color = Color(AppPalette.PRIMARY))
-                                Text("正在读取代码片段…", fontSize = 10.sp,
+                                Text("正在读取代码片段…", fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(start = 8.dp))
                             }
                             draft.snippetsError != null -> Column(
                                 Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(draft.snippetsError.orEmpty(), fontSize = 10.sp, lineHeight = 15.sp,
+                                Text(draft.snippetsError.orEmpty(), fontSize = 12.sp, lineHeight = 18.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                TextButton(onClick = { scope.launch { loadSnippets() } }) {
-                                    Text("重试", fontSize = 11.sp)
-                                }
+                                CompactActionPill("重试", onClick = { scope.launch { loadSnippets() } }, tone = PillTone.SOFT)
                             }
-                            draft.snippets.isEmpty() -> Text(
+                            draft.snippets.isEmpty() -> InfoNotice(
                                 "暂无代码片段。录制完成后保存为代码片段，即可在这里插入到当前流程。",
-                                fontSize = 10.sp, lineHeight = 16.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 10.dp)
+                                compact = true
                             )
                             else -> draft.snippets.chunked(2).forEach { pair ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     pair.forEach { info ->
                                         SnippetCard(info, running, Modifier.weight(1f),
                                             onDelete = { deletingSnippet = info }) {
@@ -1240,11 +1289,15 @@ class FlowEditorActivity : ComponentActivity() {
                         }
                         FlowLibraryTab.TEMPLATES -> {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("${draft.templates.size} 个模板 · 点击插入当前位置", fontSize = 8.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
+                                Text(
+                                    "${draft.templates.size} 个模板 · 点击插入当前位置",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                CompactActionPill("管理模板", tone = PillTone.SOFT, onClick = {
                                     templateManagerLauncher.launch(Intent(this@FlowEditorActivity, TemplateManagerActivity::class.java))
-                                }) { Text("管理模板", fontSize = 10.sp) }
+                                })
                             }
                             when {
                                 draft.templatesLoading -> Row(
@@ -1252,30 +1305,27 @@ class FlowEditorActivity : ComponentActivity() {
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp,
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
                                         color = Color(AppPalette.PRIMARY))
-                                    Text("正在读取模板…", fontSize = 10.sp,
+                                    Text("正在读取模板…", fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(start = 8.dp))
                                 }
                                 draft.templatesError != null -> Column(
                                     Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(draft.templatesError.orEmpty(), fontSize = 10.sp, lineHeight = 15.sp,
+                                    Text(draft.templatesError.orEmpty(), fontSize = 12.sp, lineHeight = 18.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    TextButton(onClick = { scope.launch { loadTemplates() } }) {
-                                        Text("重试", fontSize = 11.sp)
-                                    }
+                                    CompactActionPill("重试", onClick = { scope.launch { loadTemplates() } }, tone = PillTone.SOFT)
                                 }
-                                draft.templates.isEmpty() -> Text(
+                                draft.templates.isEmpty() -> InfoNotice(
                                     "暂无常用模板。在任务步骤操作里选择「保存为模板」，或点「管理模板」新建。",
-                                    fontSize = 10.sp, lineHeight = 16.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(vertical = 10.dp)
+                                    compact = true
                                 )
                                 else -> draft.templates.chunked(2).forEach { pair ->
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         pair.forEach { info ->
                                             TemplateCard(info, running, Modifier.weight(1f)) {
                                                 insertTemplate(target, info)
@@ -1287,7 +1337,7 @@ class FlowEditorActivity : ComponentActivity() {
                             }
                         }
                         FlowLibraryTab.MODULES -> definitions.chunked(2).forEach { pair ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 pair.forEach { definition ->
                                     val allowed = document.canInsert(definition.type, target.parentId, target.slot)
                                     ModuleCard(definition, allowed, running, Modifier.weight(1f)) {
@@ -1299,38 +1349,35 @@ class FlowEditorActivity : ComponentActivity() {
                         }
                     }
                 }
-                Text(
-                    "锚点、异常兜底只能放在主流程顶层；退出循环和进入下一轮只能放在循环内。不满足条件的模块会置灰；代码片段会用顺序组包裹后整段插入当前位置，常用模板按原有结构插入。",
-                    fontSize = 8.5.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp)
+                Spacer(Modifier.height(10.dp))
+                InfoNotice(
+                    "锚点、异常兜底只能放在主流程顶层；退出循环和进入下一轮只能放在循环内。代码片段按顺序组包裹插入，常用模板按原结构插入。",
+                    compact = true
                 )
                 Spacer(Modifier.height(12.dp))
             }
         }
         deletingSnippet?.let { info ->
-            AlertDialog(
-                onDismissRequest = { if (!snippetDeleteBusy) deletingSnippet = null },
-                containerColor = MaterialTheme.colorScheme.surface,
-                title = { Text("删除代码片段") },
-                text = { Text("确定删除「${info.name}」？已插入任务中的步骤会保留。此操作无法撤销。") },
-                confirmButton = {
-                    TextButton(enabled = !snippetDeleteBusy, onClick = {
-                        if (snippetDeleteBusy) return@TextButton
-                        snippetDeleteBusy = true
-                        scope.launch {
-                            val result = withContext(Dispatchers.IO) {
-                                runCatching { FlowSnippets.delete(this@FlowEditorActivity, info.id, info.revision) }
-                            }
-                            snippetDeleteBusy = false
-                            deletingSnippet = null
-                            result.onSuccess { toast("已删除代码片段「${info.name}」") }
-                                .onFailure { toast(it.message ?: "删除代码片段失败", long = true) }
-                            loadSnippets()
+            ConfirmActionSheet(
+                title = "删除代码片段",
+                message = "确定删除「${info.name}」？已插入任务中的步骤会保留。此操作无法撤销。",
+                confirmLabel = if (snippetDeleteBusy) "正在删除…" else "删除",
+                onDismiss = { if (!snippetDeleteBusy) deletingSnippet = null },
+                danger = true,
+                busy = snippetDeleteBusy,
+                onConfirm = {
+                    if (snippetDeleteBusy) return@ConfirmActionSheet
+                    snippetDeleteBusy = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { FlowSnippets.delete(this@FlowEditorActivity, info.id, info.revision) }
                         }
-                    }) { Text(if (snippetDeleteBusy) "正在删除…" else "删除", color = Color(AppPalette.ERROR)) }
-                },
-                dismissButton = {
-                    TextButton(enabled = !snippetDeleteBusy, onClick = { deletingSnippet = null }) { Text("取消") }
+                        snippetDeleteBusy = false
+                        deletingSnippet = null
+                        result.onSuccess { toast("已删除代码片段「${info.name}」") }
+                            .onFailure { toast(it.message ?: "删除代码片段失败", long = true) }
+                        loadSnippets()
+                    }
                 }
             )
         }
@@ -1346,18 +1393,32 @@ class FlowEditorActivity : ComponentActivity() {
     ) {
         Surface(
             modifier = modifier.alpha(if (enabled) 1f else .45f)
+                .clip(RoundedCornerShape(14.dp))
                 .clickable(enabled = enabled && !running, onClick = onClick),
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            color = Color(AppPalette.SURFACE_CONTAINER_LOW),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.Top) {
+            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.Top) {
                 FlowIconTile(definition.type, small = true)
-                Column(Modifier.padding(start = 8.dp, top = 1.dp)) {
-                    Text(definition.label, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text(definition.description, fontSize = 7.8.sp, lineHeight = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                Column(Modifier.padding(start = 9.dp)) {
+                    Text(
+                        definition.label,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        definition.description,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
                 }
             }
         }
@@ -1373,33 +1434,43 @@ class FlowEditorActivity : ComponentActivity() {
     ) {
         Surface(
             modifier = modifier.alpha(if (info.nodeCount > 0) 1f else .45f)
+                .clip(RoundedCornerShape(14.dp))
                 .clickable(enabled = info.nodeCount > 0 && !running, onClick = onClick),
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            color = Color(AppPalette.SURFACE_CONTAINER_LOW),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Row(Modifier.padding(start = 8.dp, top = 6.dp, bottom = 6.dp, end = 2.dp), verticalAlignment = Alignment.Top) {
+            Row(Modifier.padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.Top) {
                 FlowIconTile("gesture", small = true)
-                Column(Modifier.weight(1f).padding(start = 8.dp, top = 1.dp)) {
-                    Text(info.name, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                    Text(
+                        info.name,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         info.description.ifBlank { "${info.nodeCount} 个步骤" },
-                        fontSize = 7.8.sp, lineHeight = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
                 // 右上角小删除图标，避免文字按钮抢占卡片内容宽度。
                 Box(
-                    modifier = Modifier.size(22.dp).clip(CircleShape).clickable(onClick = onDelete),
+                    modifier = Modifier.size(26.dp).clip(CircleShape).clickable(onClick = onDelete),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         painterResource(R.drawable.ic_temp_trash),
                         contentDescription = "删除代码片段",
                         tint = Color(AppPalette.ERROR),
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }
@@ -1415,23 +1486,33 @@ class FlowEditorActivity : ComponentActivity() {
     ) {
         Surface(
             modifier = modifier.alpha(if (info.nodeCount > 0) 1f else .45f)
+                .clip(RoundedCornerShape(14.dp))
                 .clickable(enabled = info.nodeCount > 0 && !running, onClick = onClick),
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            color = Color(AppPalette.SURFACE_CONTAINER_LOW),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.Top) {
+            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.Top) {
                 FlowIconTile("sequence", small = true)
-                Column(Modifier.weight(1f).padding(start = 8.dp, top = 1.dp)) {
-                    Text(info.name, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f).padding(start = 9.dp)) {
+                    Text(
+                        info.name,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         info.description.ifBlank {
                             if (info.nodeCount > 0) "${info.nodeCount} 个步骤" else "空模板，请在模板管理中编辑"
                         },
-                        fontSize = 7.8.sp, lineHeight = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
-                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp)
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
             }
@@ -1478,7 +1559,7 @@ class FlowEditorActivity : ComponentActivity() {
                     if (mutate { it.move(id, 1) }) draft.actionId = null
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                FlowActionRow("复制步骤", R.drawable.ic_edit, enabled = !running && canDuplicateNode(document, id)) {
+                DesignRow("复制步骤", "", R.drawable.ic_edit, enabled = !running && canDuplicateNode(document, id), compact = true) {
                     val copy = document.duplicate(id)
                     if (copy != null) {
                         draft.dirty = true
@@ -1492,19 +1573,19 @@ class FlowEditorActivity : ComponentActivity() {
                 }
                 if (type != "switchCase") {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    FlowActionRow("移动到容器", R.drawable.ic_folder, enabled = !running) {
+                    DesignRow("移动到容器", "", R.drawable.ic_folder, enabled = !running, compact = true) {
                         draft.actionId = null
                         draft.moveId = id
                     }
                     if (FlowModuleCatalog.isConvertibleImageType(type)) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        FlowActionRow("转换组件类型", R.drawable.ic_switch_lists, enabled = !running) {
+                        DesignRow("转换组件类型", "", R.drawable.ic_switch_lists, enabled = !running, compact = true) {
                             draft.actionId = null
                             draft.convertId = id
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    FlowActionRow("保存为模板", R.drawable.ic_flow, enabled = !running) {
+                    DesignRow("保存为常用模板", "", R.drawable.ic_book, enabled = !running, compact = true) {
                         draft.actionId = null
                         draft.templateSaveError = null
                         draft.templateSaveNodeId = id
@@ -1512,10 +1593,12 @@ class FlowEditorActivity : ComponentActivity() {
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 val canDelete = canDeleteNode(document, id)
-                FlowActionRow(
-                    if (type == "switchCase") "删除命中分支" else "删除步骤",
-                    R.drawable.ic_stop,
+                DesignRow(
+                    title = if (type == "switchCase") "删除命中分支" else "删除步骤",
+                    description = "",
+                    icon = R.drawable.ic_temp_trash,
                     enabled = !running && canDelete,
+                    compact = true,
                     danger = true
                 ) {
                     draft.actionId = null
@@ -1530,16 +1613,29 @@ class FlowEditorActivity : ComponentActivity() {
         label: String, icon: Int, enabled: Boolean, danger: Boolean = false,
         rotation: Float = 0f, onClick: () -> Unit
     ) {
+        val iconBg = if (danger) AppPalette.ERROR_CONTAINER else AppPalette.SURFACE_CONTAINER
+        val iconFg = if (danger) AppPalette.ERROR else AppPalette.ON_SURFACE_VARIANT
         Row(
             Modifier.fillMaxWidth()
                 .clickable(enabled = enabled, onClick = onClick)
-                .heightIn(min = 50.dp).padding(horizontal = 14.dp),
+                .heightIn(min = 56.dp).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(Modifier.rotate(rotation)) { IconTileLocal(icon, warning = danger, small = true) }
-            Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 11.dp),
+            Surface(color = Color(iconBg), contentColor = Color(iconFg), shape = RoundedCornerShape(10.dp)) {
+                Box(Modifier.size(36.dp).rotate(rotation), contentAlignment = Alignment.Center) {
+                    AppIcon(icon, modifier = Modifier.size(18.dp))
+                }
+            }
+            Text(
+                label,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f).padding(start = 12.dp),
                 color = if (danger) Color(AppPalette.ERROR) else MaterialTheme.colorScheme.onSurface.copy(
-                    alpha = if (enabled) 1f else .4f))
+                    alpha = if (enabled) 1f else .45f
+                )
+            )
         }
     }
 
@@ -1557,11 +1653,15 @@ class FlowEditorActivity : ComponentActivity() {
             dragHandle = { AppSheetDragHandle() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                Text("移动到容器", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text("步骤会插入到所选容器的开头或末尾，可再返回大纲调整顺序。",
-                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 3.dp, bottom = 10.dp))
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp)) {
+                Text("移动到容器", fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "步骤会插入到所选容器的开头或末尾，可再返回大纲调整顺序。",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 3.dp, bottom = 12.dp)
+                )
                 Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
                     SectionCard {
                         targets.forEachIndexed { index, target ->
@@ -1579,7 +1679,7 @@ class FlowEditorActivity : ComponentActivity() {
                         }
                     }
                 }
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -1602,14 +1702,15 @@ class FlowEditorActivity : ComponentActivity() {
             dragHandle = { AppSheetDragHandle() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                Text("转换组件类型", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp)) {
+                Text("转换组件类型", fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
                 Text(
                     "当前：${FlowModuleCatalog.displayName(node)} · 自动保留图片、阈值、区域等通用参数" +
                         if (hasMultipleImages) "；转为单图组件时保留第 1 张有效图片" else "",
-                    fontSize = 10.sp, lineHeight = 15.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 3.dp, bottom = 10.dp)
+                    modifier = Modifier.padding(top = 3.dp, bottom = 12.dp)
                 )
                 Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
                     SectionCard {
@@ -1620,32 +1721,34 @@ class FlowEditorActivity : ComponentActivity() {
                                     .clickable(enabled = !running) {
                                         if (convertImageNode(id, def.type)) draft.convertId = null
                                     }
-                                    .heightIn(min = 52.dp)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .heightIn(min = 58.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FlowIconTile(def.type, small = true)
-                                Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                     Text(
                                         def.label,
-                                        fontSize = 12.sp,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (running) .45f else 1f)
                                     )
                                     Text(
                                         def.description,
-                                        fontSize = 9.sp,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 1.dp)
+                                        modifier = Modifier.padding(top = 2.dp)
                                     )
                                 }
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -1729,44 +1832,61 @@ class FlowEditorActivity : ComponentActivity() {
         }
         ModalBottomSheet(
             onDismissRequest = { draft.imageTarget = null },
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             dragHandle = { AppSheetDragHandle() },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                Text("选择图片素材", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (currentSource == null) "$currentLabel · images/ · ${draft.assets.size} 张"
-                    else "来自任务「$currentSource」· ${sourceAssets.size} 张 · 选择后复制到$currentLabel",
-                    fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp)
-                )
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("选择图片素材", fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (currentSource == null) "$currentLabel · images/ · ${draft.assets.size} 张"
+                            else "来自任务「$currentSource」· ${sourceAssets.size} 张 · 选择后复制到$currentLabel",
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Box(
+                        Modifier.size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color(AppPalette.SURFACE_CONTAINER))
+                            .clickable { draft.imageTarget = null },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("✕", fontSize = 13.sp, color = Color(AppPalette.ON_SURFACE_VARIANT))
+                    }
+                }
                 // 任务较多时使用下拉选择素材来源，避免横向排列拥挤。
                 if (sourceTasks.isNotEmpty()) {
-                    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                        Text("素材来源", fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold)
-                        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                        Text("素材来源", fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+                        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                             // 下拉菜单与选择框等宽，任务多时在菜单内滚动。
                             val fieldWidth = maxWidth
                             Surface(
                                 modifier = Modifier.fillMaxWidth()
                                     .clickable(enabled = !running && !copying) { sourceExpanded = true },
-                                color = MaterialTheme.colorScheme.surface,
+                                color = MaterialTheme.colorScheme.background,
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
-                                Row(Modifier.fillMaxWidth().heightIn(min = 38.dp)
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                Row(Modifier.fillMaxWidth().heightIn(min = 42.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         if (currentSource == null) currentLabel else currentSource,
-                                        fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                                        fontSize = 14.sp, fontWeight = FontWeight.Medium,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
                                     AppIcon(R.drawable.ic_arrow, "切换素材来源",
-                                        Modifier.padding(start = 8.dp).size(12.dp)
+                                        Modifier.padding(start = 8.dp).size(13.dp)
                                             .rotate(if (sourceExpanded) 270f else 90f))
                                 }
                             }
@@ -1778,7 +1898,7 @@ class FlowEditorActivity : ComponentActivity() {
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            currentLabel, fontSize = 12.sp,
+                                            currentLabel, fontSize = 14.sp,
                                             fontWeight = if (currentSource == null) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (currentSource == null) Color(AppPalette.PRIMARY)
                                             else MaterialTheme.colorScheme.onSurface
@@ -1786,14 +1906,14 @@ class FlowEditorActivity : ComponentActivity() {
                                     },
                                     onClick = { sourceTask = null; query = ""; sourceExpanded = false },
                                     trailingIcon = if (currentSource == null) {
-                                        { Text("✓", fontSize = 12.sp, color = Color(AppPalette.PRIMARY)) }
+                                        { Text("✓", fontSize = 14.sp, color = Color(AppPalette.PRIMARY)) }
                                     } else null
                                 )
                                 sourceTasks.forEach { name ->
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                name, fontSize = 12.sp,
+                                                name, fontSize = 14.sp,
                                                 fontWeight = if (currentSource == name) FontWeight.SemiBold else FontWeight.Normal,
                                                 color = if (currentSource == name) Color(AppPalette.PRIMARY)
                                                 else MaterialTheme.colorScheme.onSurface,
@@ -1802,7 +1922,7 @@ class FlowEditorActivity : ComponentActivity() {
                                         },
                                         onClick = { sourceTask = name; query = ""; sourceExpanded = false },
                                         trailingIcon = if (currentSource == name) {
-                                            { Text("✓", fontSize = 12.sp, color = Color(AppPalette.PRIMARY)) }
+                                            { Text("✓", fontSize = 14.sp, color = Color(AppPalette.PRIMARY)) }
                                         } else null
                                     )
                                 }
@@ -1810,32 +1930,40 @@ class FlowEditorActivity : ComponentActivity() {
                         }
                     }
                 }
-                DesignField("搜索素材名称", query, { query = it }, modifier = Modifier.padding(top = 8.dp), compact = true)
+                DesignField(
+                    "搜索素材名称",
+                    query,
+                    { query = it },
+                    modifier = Modifier.padding(top = 10.dp),
+                    compact = true,
+                    placeholder = "输入文件名筛选…"
+                )
                 Column(Modifier.fillMaxWidth().height(listHeight).verticalScroll(rememberScrollState())
-                    .padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    .padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when {
                         currentSource != null && sourceLoading -> Row(
                             Modifier.fillMaxWidth().padding(vertical = 22.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp,
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp,
                                 color = Color(AppPalette.PRIMARY))
-                            Text("正在读取素材…", fontSize = 10.sp,
+                            Text("正在读取素材…", fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 8.dp))
                         }
                         currentSource != null && sourceError != null -> Text(sourceError.orEmpty(),
-                            fontSize = 10.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp))
                         else -> {
                             filtered.chunked(2).forEach { pair ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     pair.forEach { info ->
                                         val active = currentSource == null &&
                                             selected.removePrefix("images/") == info.file.name
                                         Surface(
                                             modifier = Modifier.weight(1f)
+                                                .clip(RoundedCornerShape(14.dp))
                                                 .clickable(enabled = !running && !copying) {
                                                     if (currentSource == null) {
                                                         setImage(target, info.file.name)
@@ -1893,25 +2021,37 @@ class FlowEditorActivity : ComponentActivity() {
                                                         }
                                                     }
                                                 },
-                                            color = if (active) Color(AppPalette.PRIMARY_CONTAINER) else MaterialTheme.colorScheme.surface,
-                                            shape = RoundedCornerShape(12.dp),
-                                            border = androidx.compose.foundation.BorderStroke(
-                                                1.dp,
+                                            color = if (active) Color(AppPalette.PRIMARY_CONTAINER) else Color(AppPalette.SURFACE_CONTAINER_LOW),
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(
+                                                if (active) 1.5.dp else 1.dp,
                                                 if (active) Color(AppPalette.PRIMARY) else MaterialTheme.colorScheme.outlineVariant
                                             )
                                         ) {
-                                            Column(Modifier.padding(7.dp)) {
-                                                Box(Modifier.fillMaxWidth().height(70.dp)
-                                                    .background(Color(AppPalette.SURFACE_CONTAINER), RoundedCornerShape(8.dp)),
+                                            Column(Modifier.padding(8.dp)) {
+                                                Box(Modifier.fillMaxWidth().height(72.dp)
+                                                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp)),
                                                     contentAlignment = Alignment.Center) {
                                                     AssetThumbnail(info.file, info.file.lastModified(), info.sizeBytes,
                                                         Modifier.size(66.dp))
                                                 }
-                                                Text(info.file.name, fontSize = 8.5.sp, lineHeight = 12.sp,
-                                                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(top = 5.dp))
-                                                Text("${info.dimensionText()} · ${info.sizeText()}", fontSize = 7.5.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                Text(
+                                                    info.file.name,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 16.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(top = 6.dp)
+                                                )
+                                                Text(
+                                                    "${info.dimensionText()} · ${info.sizeText()}",
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 16.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                         }
                                     }
@@ -1925,7 +2065,8 @@ class FlowEditorActivity : ComponentActivity() {
                                         currentSource == null -> "${currentLabel}还没有素材，可以从相册导入第一张图片。"
                                         else -> "任务「$currentSource」还没有素材。"
                                     },
-                                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp, lineHeight = 18.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp)
                                 )
                             }
@@ -1936,7 +2077,7 @@ class FlowEditorActivity : ComponentActivity() {
                     enabled = !draft.importing && !copying && !running) {
                     launchImageImport()
                 }
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
@@ -2175,51 +2316,49 @@ internal fun FlowIconTile(type: String, warning: Boolean = false, small: Boolean
         }
         else -> { bg = AppPalette.PRIMARY_CONTAINER; fg = AppPalette.PRIMARY }
     }
-    Surface(color = Color(bg), contentColor = Color(fg),
-        shape = RoundedCornerShape(if (small) 8.dp else 10.dp)) {
-        Box(Modifier.size(if (small) 27.dp else 33.dp), contentAlignment = Alignment.Center) {
-            AppIcon(flowIcon(type), modifier = Modifier.size(if (small) 15.dp else 18.dp))
+    Surface(
+        color = Color(bg),
+        contentColor = Color(fg),
+        shape = RoundedCornerShape(if (small) 10.dp else 12.dp)
+    ) {
+        Box(Modifier.size(if (small) 34.dp else 42.dp), contentAlignment = Alignment.Center) {
+            AppIcon(flowIcon(type), modifier = Modifier.size(if (small) 18.dp else 20.dp))
         }
     }
 }
 
-/** 设计稿中的 33×19 小开关；Material Switch 在步骤行里过高。 */
+/** 流程步骤行与表单复用的紧凑开关，统一样式到 AppPillSwitch。 */
 @Composable
 internal fun FlowSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Box(
-        Modifier.size(width = 33.dp, height = 19.dp)
-            .clip(RoundedCornerShape(99.dp))
-            .background(if (checked) Color(AppPalette.PRIMARY) else Color(0xFFCCD5DF))
-            .clickable(enabled = enabled) { onChange(!checked) }
-            .padding(3.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
-    ) {
-        Box(Modifier.size(13.dp).background(Color.White, CircleShape))
-    }
+    AppPillSwitch(checked = checked, enabled = enabled, compact = true, onCheckedChange = onChange)
 }
 
-/** 设计稿中的细轨道滑块；Material 3 Slider 的粗轨道与竖条拇指不适合参数页密度。 */
+/** 参数页滑块：6dp 轨道 + 20dp 白底描边圆柄，触控高度 34dp。 */
 @Composable
 internal fun FlowSlider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier) {
     val start = 0.5f
     val end = 1f
     val fraction = ((value - start) / (end - start)).coerceIn(0f, 1f)
     BoxWithConstraints(
-        modifier.fillMaxWidth().height(28.dp),
+        modifier.fillMaxWidth().height(34.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        val thumb = 14.dp
+        val thumb = 20.dp
         val travel = (maxWidth - thumb).coerceAtLeast(0.dp)
-        Box(Modifier.fillMaxWidth().height(4.dp)
-            .background(Color(0xFFDCE4EE), RoundedCornerShape(99.dp)))
+        Box(
+            Modifier.fillMaxWidth().height(6.dp)
+                .background(Color(0xFFDCE4EE), RoundedCornerShape(99.dp))
+        )
         if (fraction > 0f) {
-            Box(Modifier.fillMaxWidth(fraction).height(4.dp)
-                .background(Color(AppPalette.PRIMARY), RoundedCornerShape(99.dp)))
+            Box(
+                Modifier.fillMaxWidth(fraction).height(6.dp)
+                    .background(Color(AppPalette.PRIMARY), RoundedCornerShape(99.dp))
+            )
         }
         Box(
             Modifier.offset(x = travel * fraction).size(thumb)
                 .background(Color.White, CircleShape)
-                .border(2.dp, Color(AppPalette.PRIMARY), CircleShape)
+                .border(2.5.dp, Color(AppPalette.PRIMARY), CircleShape)
         )
         Box(
             Modifier.matchParentSize().pointerInput(Unit) {
@@ -2244,15 +2383,6 @@ internal fun FlowSlider(value: Float, onValueChange: (Float) -> Unit, modifier: 
     }
 }
 
-/** 流程页筛选片统一使用雾蓝选中态，避免 Material 默认的绿色。 */
-@Composable
-internal fun flowFilterChipColors() = FilterChipDefaults.filterChipColors(
-    containerColor = MaterialTheme.colorScheme.surface,
-    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    selectedContainerColor = Color(AppPalette.PRIMARY_CONTAINER),
-    selectedLabelColor = Color(AppPalette.ON_PRIMARY_CONTAINER)
-)
-
 /** 流程页统一的小图标底座。 */
 @Composable
 internal fun IconTileLocal(icon: Int, container: Boolean = false, warning: Boolean = false, small: Boolean = false) {
@@ -2266,10 +2396,13 @@ internal fun IconTileLocal(icon: Int, container: Boolean = false, warning: Boole
         container -> AppPalette.SUCCESS
         else -> AppPalette.PRIMARY
     }
-    Surface(color = Color(bg), contentColor = Color(fg),
-        shape = RoundedCornerShape(if (small) 8.dp else 10.dp)) {
-        Box(Modifier.size(if (small) 27.dp else 33.dp), contentAlignment = Alignment.Center) {
-            AppIcon(icon, modifier = Modifier.size(if (small) 15.dp else 18.dp))
+    Surface(
+        color = Color(bg),
+        contentColor = Color(fg),
+        shape = RoundedCornerShape(if (small) 10.dp else 12.dp)
+    ) {
+        Box(Modifier.size(if (small) 34.dp else 42.dp), contentAlignment = Alignment.Center) {
+            AppIcon(icon, modifier = Modifier.size(if (small) 18.dp else 20.dp))
         }
     }
 }

@@ -10,9 +10,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.forest.android.assistant.ui.PrimaryAction
-import com.forest.android.assistant.ui.AppBackButton
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -24,8 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -115,7 +113,6 @@ class TemplateCaptureActivity : ComponentActivity() {
         model.capture()
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun CaptureScreen() {
         var exact by rememberSaveable { mutableStateOf(false) }
@@ -125,26 +122,27 @@ class TemplateCaptureActivity : ComponentActivity() {
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 Surface(color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.navigationBarsPadding().padding(horizontal = 18.dp)) {
-                        PrimaryAction(if (saving) "保存中…" else "保存到任务素材", enabled = selectionValid() && !saving) { openSaveDialog() }
+                    Column(Modifier.navigationBarsPadding()) {
+                        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Box(Modifier.padding(horizontal = 18.dp)) {
+                            PrimaryAction(if (saving) "保存中…" else "保存到任务素材", enabled = selectionValid() && !saving) { openSaveDialog() }
+                        }
                     }
                 }
             },
             topBar = {
-                TopAppBar(
-                    colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    navigationIcon = {
-                        AppBackButton(onClick = { if (!saving) finish() }, enabled = !saving)
-                    },
-                    title = {
-                        Column {
-                            Text("截取模板", style = MaterialTheme.typography.titleMedium)
-                            Text(taskName, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    },
+                AppTopBar(
+                    title = "截取模板",
+                    subtitle = taskName,
+                    onBack = { if (!saving) finish() },
+                    backEnabled = !saving,
                     actions = {
-                        TextButton(onClick = { captureFrame() }, enabled = !saving && !model.capturing) { Text("重截") }
+                        CompactActionPill(
+                            label = "重截",
+                            enabled = !saving && !model.capturing,
+                            tone = PillTone.NEUTRAL,
+                            onClick = { captureFrame() }
+                        )
                     }
                 )
             }
@@ -152,43 +150,101 @@ class TemplateCaptureActivity : ComponentActivity() {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding).verticalScroll(rememberScrollState()).padding(18.dp)
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
             ) {
-                InfoNotice("在截图上框选按钮或文字，保存后即可用于找图。")
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(320.dp).clip(MaterialTheme.shapes.medium)
-                        .checkerboardBackground(),
-                    contentAlignment = Alignment.Center
+                InfoNotice("在截图上框选按钮或文字，保存后即可用于找图。", compact = true)
+                Surface(
+                    modifier = Modifier.fillMaxWidth().height(320.dp),
+                    shape = AppRoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = MaterialTheme.colorScheme.surface
                 ) {
-                    val bmp = bitmap
-                    if (bmp == null) {
-                        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (error == null) {
-                                CircularProgressIndicator(color = Color(AppPalette.INVERSE_ACCENT))
-                                Spacer(Modifier.height(16.dp))
+                    Box(modifier = Modifier.fillMaxSize().checkerboardBackground(), contentAlignment = Alignment.Center) {
+                        val bmp = bitmap
+                        if (bmp == null) {
+                            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (error == null) {
+                                    CircularProgressIndicator(color = Color(AppPalette.PRIMARY))
+                                    Spacer(Modifier.height(14.dp))
+                                }
+                                Text(
+                                    error ?: "正在获取屏幕截图…",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
                             }
-                             Text(error ?: "正在获取屏幕截图…", color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            // 共用裁剪画布同时支持选区移动与四角调整。
+                            CropCanvas(preview!!, region, !saving) { selected ->
+                                selection = selected?.let { android.graphics.Rect(it.left, it.top, it.right, it.bottom) }
+                            }
+                            Surface(
+                                modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+                                shape = AppRoundedCornerShape(50),
+                                color = Color(AppPalette.INVERSE_SURFACE).copy(alpha = 0.80f)
+                            ) {
+                                Text(
+                                    "原图 ${bmp.width} × ${bmp.height} px",
+                                    fontSize = androidx.compose.ui.unit.TextUnit(12f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
-                    } else {
-                         // 框选层：拖动定义选区（位图坐标）
-                         // 选区外压暗
-                         // 选区边框
-                         // 共用裁剪画布同时支持选区移动与四角调整。
-                         CropCanvas(preview!!, region, !saving) { selected ->
-                             selection = selected?.let { android.graphics.Rect(it.left, it.top, it.right, it.bottom) }
-                         }
                     }
                 }
 
                 // 选区尺寸与坐标信息卡
-                SectionLabel("当前选区")
+                SectionLabel("当前选区", compact = true, trailing = "单位：原图像素")
                 CropValues(region)
-                TextButton(onClick = { exact = true }, enabled = preview != null && region != null && !saving) { Text("精确调整") }
-                if (region != null && !selectionValid()) InfoNotice("选区至少需要 $MIN_SIZE × $MIN_SIZE px", warning = true)
-                model.saveError?.let { InfoNotice(it, error = true) }
+                androidx.compose.foundation.layout.Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                        shape = AppRoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        TextButton(
+                            enabled = preview != null && region != null && !saving,
+                            onClick = { selection = null },
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Text(
+                                "重选区域",
+                                fontSize = androidx.compose.ui.unit.TextUnit(13f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                        shape = AppRoundedCornerShape(12.dp),
+                        color = Color(AppPalette.PRIMARY_CONTAINER)
+                    ) {
+                        TextButton(
+                            enabled = preview != null && region != null && !saving,
+                            onClick = { exact = true },
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Text(
+                                "精确调整",
+                                fontSize = androidx.compose.ui.unit.TextUnit(13f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                color = if (preview != null && region != null && !saving) Color(AppPalette.PRIMARY)
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (region != null && !selectionValid()) InfoNotice("选区至少需要 $MIN_SIZE × $MIN_SIZE px", warning = true, compact = true)
+                model.saveError?.let { InfoNotice(it, error = true, compact = true) }
             }
         }
 

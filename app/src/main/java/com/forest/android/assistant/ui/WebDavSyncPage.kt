@@ -142,7 +142,7 @@ fun WebDavSyncPage(onBack: () -> Unit, onSynced: () -> Unit) {
             )
             Text(
                 "上次同步：${if (lastSyncAt > 0) formatSyncTime(lastSyncAt) else "尚未同步"}",
-                fontSize = 10.sp, lineHeight = 15.sp,
+                fontSize = 12.sp, lineHeight = 17.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -159,18 +159,18 @@ fun WebDavSyncPage(onBack: () -> Unit, onSynced: () -> Unit) {
                     "上传 ${syncResult.uploaded} 项 · 下载 ${syncResult.downloaded} 项 · " +
                         "删除本机 ${syncResult.deletedLocal} 项 · 删除远端 ${syncResult.deletedRemote} 项 · " +
                         "跳过 ${syncResult.skipped} 项",
-                    fontSize = 11.sp, lineHeight = 17.sp
+                    fontSize = 12.sp, lineHeight = 18.sp
                 )
                 syncResult.errors.take(6).forEach { error ->
                     Text(
-                        error, fontSize = 10.sp, lineHeight = 15.sp,
+                        error, fontSize = 12.sp, lineHeight = 17.sp,
                         color = Color(AppPalette.ERROR)
                     )
                 }
                 if (syncResult.errors.size > 6) {
                     Text(
                         "另有 ${syncResult.errors.size - 6} 条失败信息，请重试同步查看",
-                        fontSize = 10.sp, lineHeight = 15.sp,
+                        fontSize = 12.sp, lineHeight = 17.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -185,7 +185,8 @@ fun WebDavSyncPage(onBack: () -> Unit, onSynced: () -> Unit) {
                 "清空 WebDAV",
                 "删除远端同步数据，不影响本机任务、素材与设置",
                 R.drawable.ic_clear_tasks,
-                !busy, compact = true
+                !busy, compact = true,
+                danger = true
             ) { showClearConfirm = true }
         }
     }
@@ -311,14 +312,14 @@ private fun SyncPlanItems(plan: SyncPlan) {
                     append(label).append(" · ").append(item.entity.displayName)
                     append("：").append(item.reason)
                 },
-                fontSize = 11.sp, lineHeight = 17.sp,
+                fontSize = 12.sp, lineHeight = 18.sp,
                 color = if (item.conflict) Color(AppPalette.ERROR) else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         if (items.size > limit) {
             Text(
                 "另有 ${items.size - limit} 项未在列表中显示",
-                fontSize = 10.sp, lineHeight = 15.sp,
+                fontSize = 12.sp, lineHeight = 17.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }

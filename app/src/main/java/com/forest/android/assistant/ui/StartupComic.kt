@@ -75,7 +75,7 @@ fun StartupComic(@DrawableRes imageRes: Int, onFinished: () -> Unit) {
 // 三步图标已恢复为四格漫画，此处只保留原版的标题和说明。
 @Composable
 private fun StartupHeading(landscape: Boolean) {
-    Text("雕雕助手 / FOUR PANELS", Modifier.fillMaxWidth(), fontSize = 10.sp, letterSpacing = 1.sp,
+    Text("雕雕助手 / FOUR PANELS", Modifier.fillMaxWidth(), fontSize = 12.sp, letterSpacing = 1.sp,
         color = Color(AppPalette.ON_PRIMARY_CONTAINER))
     Text(
         if (landscape) "忙碌的事，交给雕雕。" else "忙碌的事，\n交给雕雕。",

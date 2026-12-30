@@ -389,8 +389,8 @@ private fun ColumnScope.SummaryBody(state: SummaryState, compact: Boolean) {
                 Text("完成录制", fontSize = 17.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold)
                 if (!compact) Text(
                     "保存为任务或代码片段",
-                    fontSize = 9.sp,
-                    lineHeight = 12.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
@@ -402,7 +402,7 @@ private fun ColumnScope.SummaryBody(state: SummaryState, compact: Boolean) {
                 modifier = Modifier.height(32.dp),
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
             ) {
-                Text("放弃", fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                Text("放弃", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -417,7 +417,7 @@ private fun ColumnScope.SummaryBody(state: SummaryState, compact: Boolean) {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 Text(
                     "正在读取录制摘要…",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 8.dp)
                 )
@@ -439,9 +439,9 @@ private fun ColumnScope.SummaryBody(state: SummaryState, compact: Boolean) {
                             Text(value, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (!compact) Text(label, fontSize = 9.sp, lineHeight = 12.sp,
+                            if (!compact) Text(label, fontSize = 12.sp, lineHeight = 15.sp,
                                 modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
                     }
                 }
@@ -457,7 +457,7 @@ private fun ColumnScope.SummaryBody(state: SummaryState, compact: Boolean) {
 
         state.error?.takeIf { state.summary == null || state.nameError == null }?.let {
             // 错误复用内容区的剩余空间，保留完整可见的保存与放弃按钮。
-            Text(it, fontSize = 10.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.error,
+            Text(it, fontSize = 12.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.error,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -508,7 +508,7 @@ private fun DiscardConfirm(state: SummaryState) {
     Text("放弃这次录制？", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
     Text(
         "将删除本次录制的步骤、流程和素材。",
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         lineHeight = 18.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)

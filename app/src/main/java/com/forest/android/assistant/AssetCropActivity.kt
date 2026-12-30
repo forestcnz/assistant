@@ -82,60 +82,147 @@ class AssetCropActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun CropScreen() {
         var exactDialog by rememberSaveable { mutableStateOf(false) }
         val preview = model.preview
         val region = model.region
         val valid = preview != null && region?.isValid(preview.width, preview.height) == true
-        Scaffold(containerColor = MaterialTheme.colorScheme.background,
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    title = { Column {
-                        Text("裁剪图片", style = MaterialTheme.typography.titleMedium)
-                        Text(imageName, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    } },
-                    navigationIcon = { AppBackButton(onClick = { finish() }, enabled = !model.saving) },
-                    actions = { TextButton(enabled = preview != null && !model.saving, onClick = { model.region = null }) { Text("重选") } })
+                AppTopBar(
+                    title = "裁剪图片",
+                    subtitle = imageName,
+                    onBack = { finish() },
+                    backEnabled = !model.saving,
+                    actions = {
+                        CompactActionPill(
+                            label = "重选",
+                            enabled = preview != null && !model.saving,
+                            tone = PillTone.NEUTRAL,
+                            onClick = { model.region = null }
+                        )
+                    }
+                )
             },
             bottomBar = {
                 Surface(color = MaterialTheme.colorScheme.surface) {
-                    Column(Modifier.navigationBarsPadding().padding(horizontal = 18.dp)) {
-                        PrimaryAction(if (model.saving) "保存中…" else "保存裁剪", enabled = valid && !model.saving) {
-                            model.save(taskName, imageName, region!!)
+                    Column(Modifier.navigationBarsPadding()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Box(Modifier.padding(horizontal = 18.dp)) {
+                            PrimaryAction(if (model.saving) "保存中…" else "保存裁剪", enabled = valid && !model.saving) {
+                                model.save(taskName, imageName, region!!)
+                            }
                         }
                     }
                 }
             }
         ) { padding ->
             BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-                val imageHeight = (maxHeight * .52f).coerceIn(220.dp, 460.dp)
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text("拖动选区可移动，拖动四角可调整大小。", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Box(Modifier.fillMaxWidth().height(imageHeight).clip(MaterialTheme.shapes.medium)
-                         .checkerboardBackground(), contentAlignment = Alignment.Center) {
-                        if (preview == null) Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (model.error == null) CircularProgressIndicator()
-                             Text(model.error ?: "正在读取图片…", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(top = 12.dp))
-                            if (model.error != null) TextButton(onClick = { model.load(taskName, imageName) }) { Text("重试") }
-                        } else CropCanvas(preview, region, !model.saving) { model.region = it }
+                val imageHeight = (maxHeight * .50f).coerceIn(220.dp, 460.dp)
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "拖动选区可移动，拖动四角可调整大小。",
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        Modifier.fillMaxWidth().height(imageHeight),
+                        shape = AppRoundedCornerShape(16.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Box(Modifier.fillMaxSize().checkerboardBackground(), contentAlignment = Alignment.Center) {
+                            if (preview == null) {
+                                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (model.error == null) CircularProgressIndicator(color = Color(AppPalette.PRIMARY))
+                                    Text(
+                                        model.error ?: "正在读取图片…",
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(top = 12.dp)
+                                    )
+                                    if (model.error != null) {
+                                        Box(Modifier.padding(top = 10.dp)) {
+                                            CompactActionPill("重试", onClick = { model.load(taskName, imageName) }, tone = PillTone.SOFT)
+                                        }
+                                    }
+                                }
+                            } else {
+                                CropCanvas(preview, region, !model.saving) { model.region = it }
+                                Surface(
+                                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+                                    shape = AppRoundedCornerShape(50),
+                                    color = Color(AppPalette.INVERSE_SURFACE).copy(alpha = 0.80f)
+                                ) {
+                                    Text(
+                                        "原图 ${preview.width} × ${preview.height} px",
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (preview != null) {
-                        Text("原图 ${preview.width} × ${preview.height} px", fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        SectionLabel("当前选区 · 以原图像素为单位")
+                        SectionLabel("当前选区", compact = true, trailing = "单位：原图像素")
                         CropValues(region)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(enabled = !model.saving, onClick = { model.region = CropRegion(0, 0, preview.width, preview.height) },
-                                shape = MaterialTheme.shapes.small) { Text("选择整张图片") }
-                            OutlinedButton(enabled = valid && !model.saving, onClick = { exactDialog = true },
-                                shape = MaterialTheme.shapes.small) { Text("精确调整") }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(
+                                modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                                shape = AppRoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Box(
+                                    Modifier.fillMaxSize().then(
+                                        if (!model.saving) Modifier.background(Color.Transparent) else Modifier
+                                    ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    TextButton(
+                                        enabled = !model.saving,
+                                        onClick = { model.region = CropRegion(0, 0, preview.width, preview.height) },
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        Text(
+                                            "选择整张图片",
+                                            fontSize = 13.sp,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                                shape = AppRoundedCornerShape(12.dp),
+                                color = Color(AppPalette.PRIMARY_CONTAINER)
+                            ) {
+                                TextButton(
+                                    enabled = valid && !model.saving,
+                                    onClick = { exactDialog = true },
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    Text(
+                                        "精确调整",
+                                        fontSize = 13.sp,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                        color = if (valid && !model.saving) Color(AppPalette.PRIMARY)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
-                        InfoNotice("保存后替换当前素材，原图移入历史素材；脚本引用保持原路径。")
-                        model.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        InfoNotice("保存后替换当前素材，原图移入历史素材；脚本引用保持原路径。", compact = true)
+                        model.error?.let { InfoNotice(it, error = true, compact = true) }
                     }
                 }
             }
@@ -332,10 +419,31 @@ private fun PixelField(label: String, value: String, onChange: (String) -> Unit,
 internal fun CropValues(region: CropRegion?) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("起点 X" to region?.left, "起点 Y" to region?.top, "宽度" to region?.width, "高度" to region?.height).forEach { (label, value) ->
-            Surface(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.small) {
-                Column(Modifier.padding(horizontal = 10.dp, vertical = 15.dp)) {
-                    Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(value?.toString() ?: "—", fontSize = 16.sp, modifier = Modifier.padding(top = 7.dp))
+            Surface(
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.surface,
+                shape = AppRoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        label,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Text(
+                        value?.toString() ?: "—",
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        modifier = Modifier.padding(top = 4.dp),
+                        maxLines = 1
+                    )
                 }
             }
         }

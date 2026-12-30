@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -64,7 +62,16 @@ class RecordingSummaryActivity : ComponentActivity() {
                     if (summary != null) {
                         MetricStrip(listOf("${summary.steps} 步" to "已记录操作", "%.1f s".format(summary.durationMs / 1000.0) to "录制时长", summary.mode to "录制方式"))
                         DesignField("任务 / 片段名称", model.name, { model.name = it }, "最多 50 个字符，可保存为任务或代码片段。", error = model.nameError)
-                        TextButton(enabled = !model.busy, onClick = { discard = true }) { Text("放弃这次录制") }
+                        WorkCard(Modifier.fillMaxWidth()) {
+                            DesignRow(
+                                title = "放弃这次录制",
+                                description = "删除本次录制的流程和素材",
+                                icon = R.drawable.ic_clear_tasks,
+                                enabled = !model.busy,
+                                compact = true,
+                                danger = true
+                            ) { discard = true }
+                        }
                     }
                     model.error?.let { InfoNotice(it, error = true) }
                 }

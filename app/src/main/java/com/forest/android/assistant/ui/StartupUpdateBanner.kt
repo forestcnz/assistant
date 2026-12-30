@@ -60,14 +60,30 @@ internal fun StartupUpdateBanner(
                     onOpen()
                 },
             ) {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AppIcon(R.drawable.ic_import, modifier = Modifier.size(19.dp))
-                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                        Text("发现新版本 ${banner.versionName}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("点击查看更新", fontSize = 9.sp, color = Color.White.copy(alpha = .8f),
-                            modifier = Modifier.padding(top = 2.dp))
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = Color(AppPalette.INVERSE_ACCENT).copy(alpha = 0.18f),
+                        contentColor = Color(AppPalette.INVERSE_ACCENT),
+                        shape = AppRoundedCornerShape(10.dp)
+                    ) {
+                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            AppIcon(R.drawable.ic_import, modifier = Modifier.size(19.dp))
+                        }
                     }
-                    AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(14.dp))
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text("发现新版本 ${banner.versionName}", fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "点击查看更新说明并下载",
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = Color(AppPalette.INVERSE_SUBTLE),
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    AppIcon(R.drawable.ic_arrow, modifier = Modifier.size(15.dp))
                 }
             }
         }

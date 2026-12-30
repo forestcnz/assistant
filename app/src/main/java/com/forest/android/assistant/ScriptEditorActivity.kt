@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,27 +22,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import com.forest.android.assistant.ui.AppRoundedCornerShape as RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.Button
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.imePadding
 import com.forest.android.assistant.ui.AppPalette
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +50,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -68,10 +66,12 @@ import com.forest.android.assistant.core.editor.LineIndex
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.flow.FlowCompiler
 import com.forest.android.assistant.core.task.TaskManager
-import com.forest.android.assistant.ui.ScriptTheme
-import com.forest.android.assistant.ui.AppIcon
-import com.forest.android.assistant.ui.AppBackButton
+import com.forest.android.assistant.ui.AppTopBar
+import com.forest.android.assistant.ui.CompactActionPill
 import com.forest.android.assistant.ui.ConfirmActionSheet
+import com.forest.android.assistant.ui.InfoNotice
+import com.forest.android.assistant.ui.PillTone
+import com.forest.android.assistant.ui.ScriptTheme
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -182,7 +182,6 @@ class ScriptEditorActivity : ComponentActivity() {
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun EditorScreen() {
         val codeScroll = rememberScrollState()
@@ -191,164 +190,238 @@ class ScriptEditorActivity : ComponentActivity() {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                // 编辑器标题栏与内容卡片之间用轻阴影分层，操作项保持原位置。
-                Surface(shadowElevation = 0.dp, color = MaterialTheme.colorScheme.background) {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background,
-                            titleContentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        navigationIcon = {
-                            AppBackButton(onClick = { finish() }, modifier = Modifier.padding(start = 8.dp))
-                        },
-                        title = {
-                            Column(Modifier.padding(start = 8.dp)) {
-                                Text("脚本编辑", fontSize = 18.sp, lineHeight = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-                                Text(taskName, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        },
-                        actions = {
-                            TextButton(onClick = { save(showToast = true) }, enabled = contentLoaded && !saving) {
-                                Text(if (saving) "保存中…" else "保存", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                            }
-                        }
-                    )
-                }
+                AppTopBar(
+                    title = "脚本编辑",
+                    subtitle = "$taskName · task.js",
+                    onBack = { finish() },
+                    actions = {
+                        CompactActionPill(
+                            label = if (saving) "保存中…" else "保存",
+                            enabled = contentLoaded && !saving,
+                            tone = if (dirty || !contentLoaded) PillTone.PRIMARY else PillTone.SOFT,
+                            onClick = { save(showToast = true) }
+                        )
+                    }
+                )
             }
         ) { padding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding).imePadding()
+                    .padding(padding)
+                    .navigationBarsPadding()
+                    .imePadding()
             ) {
-                // 上次运行的出错行提示（可关闭；改动后会失效，故仅作定位参考）
-                if (errorLine > 0) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                if (errorLine > 0 || sourceWasFlow) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            "上次运行第 $errorLine 行出错" +
-                                    (errorHint?.lineSequence()?.firstOrNull()?.let { "：$it" } ?: ""),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis
-                        )
-                        TextButton(onClick = {
-                            JsHighlighter.lineRange(content.text, errorLine)?.let { range ->
-                                content = content.copy(selection = TextRange(range.first))
+                        // 上次运行的出错行提示（可定位或关闭）
+                        if (errorLine > 0) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(AppPalette.ERROR_CONTAINER)
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        "第 $errorLine 行出错" +
+                                            (errorHint?.lineSequence()?.firstOrNull()?.let { "：$it" } ?: ""),
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(AppPalette.ERROR),
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color.White,
+                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                            JsHighlighter.lineRange(content.text, errorLine)?.let { range ->
+                                                content = content.copy(selection = TextRange(range.first))
+                                            }
+                                        }
+                                    ) {
+                                        Text(
+                                            "定位",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(AppPalette.ERROR),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                    Box(
+                                        Modifier.size(28.dp).clip(CircleShape).clickable {
+                                            errorLine = 0
+                                            errorHint = null
+                                        },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("✕", fontSize = 12.sp, color = Color(AppPalette.ERROR))
+                                    }
+                                }
                             }
-                        }) { Text("定位") }
-                        TextButton(onClick = {
-                            errorLine = 0
-                            errorHint = null
-                        }) { Text("知道了") }
-                    }
-                }
-                if (sourceWasFlow) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            "当前为流程任务。修改并确认保存后，将转为普通脚本任务，且不可逆。",
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        }
+                        if (sourceWasFlow) {
+                            InfoNotice(
+                                "当前为流程任务。修改并确认保存后，将转为普通脚本任务，且不可逆。",
+                                warning = true,
+                                compact = true
+                            )
+                        }
                     }
                 }
 
                 // 代码卡片：顶部文件名与语言标签只做信息展示，编辑区域仍为原来的输入框。
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .weight(1f)
-                        .background(Color(AppPalette.INVERSE_SURFACE))
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().background(Color(0xFF182535)).padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary,
-                            androidx.compose.foundation.shape.CircleShape))
-                        Text("task.js", color = Color(AppPalette.INVERSE_ON_SURFACE), style = MaterialTheme.typography.labelLarge,
-                            fontFamily = FontFamily.Monospace, modifier = Modifier.padding(start = 8.dp))
-                        Spacer(Modifier.weight(1f))
-                        Text("JAVASCRIPT · UTF-8", style = MaterialTheme.typography.labelMedium,
-                            color = Color(AppPalette.INVERSE_SUBTLE))
-                    }
-                    HorizontalDivider(color = Color(0xFF2A374A))
-                    BoxWithConstraints(Modifier.fillMaxSize()) {
-                    // 行号与代码共用纵向滚动，横向滚动仅作用于代码，避免长行换行后错位。
-                    val minimumCodeWidth = (maxWidth - 42.dp).coerceAtLeast(100.dp)
-                    Row(Modifier.fillMaxSize().verticalScroll(codeScroll).padding(top = 12.dp, bottom = 28.dp)) {
-                        Text((1..(content.text.count { it == '\n' } + 1)).joinToString("\n"),
-                            modifier = Modifier.width(42.dp).padding(end = 10.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                            fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 22.sp,
-                            color = Color(AppPalette.INVERSE_SUBTLE))
-                        Box(Modifier.weight(1f).horizontalScroll(codeHorizontalScroll)) {
-                    BasicTextField(
-                        value = content,
-                        onValueChange = { new ->
-                            // 自动缩进 / 括号配对（只影响单字符插入，粘贴原样放行）
-                            val edited = Edits.apply(content, new)
-                            if (edited.text != content.text) {
-                                dirty = true
-                                contentVersion++
-                            }
-                            content = edited
-                        },
-                        textStyle = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            lineHeight = 22.sp,
-                            color = Color(AppPalette.INVERSE_ON_SURFACE)
+                Surface(
+                    modifier = Modifier.fillMaxSize().weight(1f)
+                        .padding(
+                            start = 14.dp, end = 14.dp,
+                            top = if (errorLine > 0 || sourceWasFlow) 0.dp else 10.dp,
+                            bottom = 12.dp
                         ),
-                        cursorBrush = SolidColor(Color(AppPalette.INVERSE_ACCENT)),
-                        visualTransformation = remember(errorLine) {
-                            JsHighlighter.transformation(errorLine.takeIf { it > 0 })
-                        },
-                        enabled = contentLoaded,
-                        modifier = Modifier.widthIn(min = minimumCodeWidth).padding(end = 12.dp)
-                    )
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(AppPalette.INVERSE_SURFACE),
+                    border = BorderStroke(1.dp, Color(0xFF2C3C52))
+                ) {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .background(Color(0xFF182535))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(8.dp)
+                                    .background(Color(0xFF7DD3B0), CircleShape)
+                            )
+                            Text(
+                                "task.js",
+                                color = Color(AppPalette.INVERSE_ON_SURFACE),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.White.copy(alpha = 0.08f)
+                            ) {
+                                Text(
+                                    "JS · UTF-8",
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(AppPalette.INVERSE_SUBTLE),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
                         }
-                    }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().background(Color(0xFF182535)).padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (dirty) "待保存" else "已保存",
-                        style = MaterialTheme.typography.bodySmall, color = Color(AppPalette.INVERSE_SUBTLE),
-                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { showClearDialog = true }, enabled = contentLoaded && content.text.isNotEmpty()) {
-                        Text("清空", color = Color(AppPalette.INVERSE_ACCENT))
+                        HorizontalDivider(color = Color(0xFF2A374A))
+                        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                            // 行号与代码共用纵向滚动，横向滚动仅作用于代码，避免长行换行后错位。
+                            val minimumCodeWidth = (maxWidth - 42.dp).coerceAtLeast(100.dp)
+                            Row(Modifier.fillMaxSize().verticalScroll(codeScroll).padding(top = 12.dp, bottom = 24.dp)) {
+                                Text(
+                                    (1..(content.text.count { it == '\n' } + 1)).joinToString("\n"),
+                                    modifier = Modifier.width(42.dp).padding(end = 10.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 13.sp,
+                                    lineHeight = 22.sp,
+                                    color = Color(AppPalette.INVERSE_SUBTLE)
+                                )
+                                Box(Modifier.weight(1f).horizontalScroll(codeHorizontalScroll)) {
+                                    BasicTextField(
+                                        value = content,
+                                        onValueChange = { new ->
+                                            // 自动缩进 / 括号配对（只影响单字符插入，粘贴原样放行）
+                                            val edited = Edits.apply(content, new)
+                                            if (edited.text != content.text) {
+                                                dirty = true
+                                                contentVersion++
+                                            }
+                                            content = edited
+                                        },
+                                        textStyle = TextStyle(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 13.sp,
+                                            lineHeight = 22.sp,
+                                            color = Color(AppPalette.INVERSE_ON_SURFACE)
+                                        ),
+                                        cursorBrush = SolidColor(Color(AppPalette.INVERSE_ACCENT)),
+                                        visualTransformation = remember(errorLine) {
+                                            JsHighlighter.transformation(errorLine.takeIf { it > 0 })
+                                        },
+                                        enabled = contentLoaded,
+                                        modifier = Modifier.widthIn(min = minimumCodeWidth).padding(end = 12.dp)
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = Color(0xFF2A374A))
+                        Row(
+                            Modifier.fillMaxWidth().background(Color(0xFF182535))
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.size(7.dp).background(
+                                    if (dirty) Color(AppPalette.INVERSE_ACCENT) else Color(0xFF7DD3B0),
+                                    CircleShape
+                                )
+                            )
+                            Text(
+                                "${if (dirty) "待保存" else "已保存"} · ${content.text.count { it == '\n' } + 1} 行",
+                                fontSize = 12.sp,
+                                color = Color(AppPalette.INVERSE_SUBTLE),
+                                modifier = Modifier.weight(1f).padding(start = 8.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val canClear = contentLoaded && content.text.isNotEmpty()
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(AppPalette.INVERSE_ACCENT).copy(alpha = if (canClear) 0.18f else 0.08f),
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = canClear) { showClearDialog = true }
+                            ) {
+                                Text(
+                                    "清空",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(AppPalette.INVERSE_ACCENT).copy(alpha = if (canClear) 1f else 0.45f),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
         if (showClearDialog) {
-            AlertDialog(
-            containerColor = MaterialTheme.colorScheme.surface,
-                onDismissRequest = { showClearDialog = false },
-                title = { Text("清空脚本") },
-                text = { Text("确定清空「$taskName」的编辑内容？点击保存后才会修改脚本文件。") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        content = TextFieldValue("", TextRange(0))
-                        dirty = true
-                        contentVersion++
-                        requiresExplicitSave = true
-                        errorLine = 0
-                        errorHint = null
-                        showClearDialog = false
-                    }) { Text("清空", color = MaterialTheme.colorScheme.error) }
-                },
-                dismissButton = { TextButton(onClick = { showClearDialog = false }) { Text("取消") } }
+            ConfirmActionSheet(
+                title = "清空脚本",
+                message = "确定清空「$taskName」的编辑内容？点击保存后才会修改脚本文件。",
+                confirmLabel = "清空",
+                onDismiss = { showClearDialog = false },
+                danger = true,
+                onConfirm = {
+                    content = TextFieldValue("", TextRange(0))
+                    dirty = true
+                    contentVersion++
+                    requiresExplicitSave = true
+                    errorLine = 0
+                    errorHint = null
+                    showClearDialog = false
+                }
             )
         }
         if (showLeaveDialog) ConfirmActionSheet("还有未保存的修改", "离开后，本次对脚本的修改将不会保存。",

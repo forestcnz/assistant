@@ -3,10 +3,6 @@ package com.forest.android.assistant
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import com.forest.android.assistant.core.engine.ScriptRunner
 import com.forest.android.assistant.core.recording.RecordingService
@@ -165,20 +161,17 @@ internal fun MainActivity.MainDialogHost() {
     }
 
     if (showClearTasksDialog) {
-        AlertDialog(
-        containerColor = MaterialTheme.colorScheme.surface,
-            onDismissRequest = { if (!taskMutationBusy) showClearTasksDialog = false },
-            title = { Text("清空全部任务") },
-            text = { Text("确定删除全部 ${tasks.size} 个任务？脚本、素材、录制范围图和运行历史都会删除，定时任务也会取消。此操作无法撤销。") },
-            confirmButton = {
-                TextButton(enabled = !taskMutationBusy, onClick = {
-                    performTaskChange({ TaskManager.deleteAllTasks(this) }, "已清空全部任务") {
-                        showClearTasksDialog = false
-                    }
-                }) { Text(if (taskMutationBusy) "正在清空…" else "清空", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(enabled = !taskMutationBusy, onClick = { showClearTasksDialog = false }) { Text("取消") }
+        ConfirmActionSheet(
+            title = "清空全部任务",
+            message = "确定删除全部 ${tasks.size} 个任务？脚本、素材、录制范围图和运行历史都会删除，定时任务也会取消。此操作无法撤销。",
+            confirmLabel = if (taskMutationBusy) "正在清空…" else "清空",
+            onDismiss = { if (!taskMutationBusy) showClearTasksDialog = false },
+            danger = true,
+            busy = taskMutationBusy,
+            onConfirm = {
+                performTaskChange({ TaskManager.deleteAllTasks(this) }, "已清空全部任务") {
+                    showClearTasksDialog = false
+                }
             }
         )
     }

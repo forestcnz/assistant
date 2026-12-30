@@ -68,6 +68,191 @@ fun AppBackButton(
     }
 }
 
+/** 紧凑操作胶囊色调：雾蓝主操作、淡雾蓝次要、中性灰或玫瑰红危险操作。 */
+enum class PillTone { PRIMARY, SOFT, NEUTRAL, DANGER }
+
+/** 顶栏、卡片和行内共用的紧凑圆角操作胶囊。 */
+@Composable
+fun CompactActionPill(
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    tone: PillTone = PillTone.PRIMARY,
+    modifier: Modifier = Modifier
+) {
+    val bg = when {
+        !enabled && tone == PillTone.PRIMARY -> Color(AppPalette.SURFACE_CONTAINER)
+        tone == PillTone.PRIMARY -> Color(AppPalette.PRIMARY)
+        tone == PillTone.SOFT -> Color(AppPalette.PRIMARY_CONTAINER)
+        tone == PillTone.DANGER -> Color(AppPalette.ERROR_CONTAINER)
+        else -> Color(AppPalette.SURFACE_CONTAINER)
+    }
+    val fg = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+        tone == PillTone.PRIMARY -> Color(AppPalette.ON_PRIMARY)
+        tone == PillTone.SOFT -> Color(AppPalette.PRIMARY)
+        tone == PillTone.DANGER -> Color(AppPalette.ERROR)
+        else -> Color(AppPalette.ON_SURFACE_VARIANT)
+    }
+    Surface(
+        modifier = modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        contentColor = fg
+    ) {
+        Box(
+            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                label,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/** 各 Activity / 页面共用的统一顶栏：对齐 DetailPage（18sp Bold + 12sp + 底线 + 状态栏避让）。 */
+@Composable
+fun AppTopBar(
+    title: String,
+    subtitle: String = "",
+    onBack: () -> Unit,
+    backEnabled: Boolean = true,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.statusBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppBackButton(onClick = onBack, enabled = backEnabled)
+                Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
+                    Text(
+                        title,
+                        fontSize = 18.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        letterSpacing = (-0.3).sp
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            subtitle,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 1.dp)
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = actions
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+    }
+}
+
+/** 统一胶囊开关：默认 44×24dp，compact 模式 40×22dp，适配步骤行与表单。 */
+@Composable
+fun AppPillSwitch(
+    checked: Boolean,
+    enabled: Boolean = true,
+    compact: Boolean = false,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val width = if (compact) 40.dp else 44.dp
+    val height = if (compact) 22.dp else 24.dp
+    val thumb = if (compact) 16.dp else 18.dp
+    Box(
+        Modifier.size(width = width, height = height)
+            .clip(RoundedCornerShape(99.dp))
+            .background(
+                (if (checked) Color(AppPalette.PRIMARY) else Color(0xFFD2DAE5))
+                    .copy(alpha = if (enabled) 1f else 0.5f)
+            )
+            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        Box(Modifier.size(thumb).background(Color.White, CircleShape))
+    }
+}
+
+/** 自动换行胶囊单选组：适合 4 项及以上选项，避免隐藏横向滚动。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WrapChoiceGroup(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    enabled: Boolean = true,
+    darkSelected: Boolean = false
+) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        options.forEach { (value, label) ->
+            val active = value == selected
+            val bg = when {
+                active && darkSelected -> Color(AppPalette.INVERSE_SURFACE)
+                active -> Color(AppPalette.PRIMARY_CONTAINER)
+                else -> MaterialTheme.colorScheme.surface
+            }
+            val border = when {
+                active && darkSelected -> Color(AppPalette.INVERSE_SURFACE)
+                active -> Color(AppPalette.PRIMARY)
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
+            val fg = when {
+                active && darkSelected -> Color.White
+                active -> Color(AppPalette.ON_PRIMARY_CONTAINER)
+                else -> Color(AppPalette.ON_SURFACE_VARIANT)
+            }
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = bg,
+                border = BorderStroke(if (active && !darkSelected) 1.5.dp else 1.dp, border),
+                modifier = Modifier.heightIn(min = 32.dp)
+                    .clip(RoundedCornerShape(50))
+                    .selectable(selected = active, enabled = enabled, role = Role.RadioButton) { onSelect(value) }
+            ) {
+                Box(
+                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        label,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = fg.copy(alpha = if (enabled) 1f else 0.5f),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** 详情流程共用的全屏容器：保留返回栈，表单可滚动，操作区避让键盘和系统栏。 */
 @Composable
 fun DetailPage(
@@ -158,15 +343,38 @@ fun PrimaryAction(label: String, enabled: Boolean = true, icon: Int = 0, onClick
 }
 
 @Composable
-fun SectionLabel(title: String, compact: Boolean = false) {
-    Text(
-        title,
-        modifier = Modifier.padding(start = 2.dp, top = if (compact) 6.dp else 10.dp, bottom = 2.dp),
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
+fun SectionLabel(title: String, compact: Boolean = false, trailing: String = "") {
+    if (trailing.isBlank()) {
+        Text(
+            title,
+            modifier = Modifier.padding(start = 2.dp, top = if (compact) 6.dp else 10.dp, bottom = 2.dp),
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, top = if (compact) 6.dp else 10.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                title,
+                modifier = Modifier.weight(1f),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                trailing,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
 }
 
 @Composable
@@ -873,7 +1081,7 @@ fun MarketBanner(title: String, description: String, modifier: Modifier = Modifi
     }
 }
 
-/** 设计稿表单字段：标签在上，输入框圆角 12，说明文字在下。 */
+/** 设计稿表单字段：标签在上，输入框圆角 12，说明文字在下；可选占位提示与右置单位后缀。 */
 @Composable
 fun DesignField(
     label: String,
@@ -886,37 +1094,70 @@ fun DesignField(
     compact: Boolean = false,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     singleLine: Boolean = true,
-    maxLines: Int = if (singleLine) 1 else 5
+    maxLines: Int = if (singleLine) 1 else 5,
+    placeholder: String = "",
+    suffix: String = ""
 ) {
     Column(modifier.fillMaxWidth().padding(vertical = if (compact) 0.dp else 2.dp)) {
-        Text(label, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+        if (label.isNotBlank()) {
+            Text(label, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+        }
         Box(
-            Modifier.fillMaxWidth().padding(top = 6.dp)
-                .heightIn(min = if (!singleLine) 76.dp else if (compact) 40.dp else 44.dp)
+            Modifier.fillMaxWidth().padding(top = if (label.isNotBlank()) 6.dp else 0.dp)
+                .heightIn(min = if (!singleLine) 76.dp else if (compact) 42.dp else 44.dp)
                 .background(MaterialTheme.colorScheme.background, RoundedCornerShape(12.dp))
                 .border(
                     1.dp,
                     if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
                     RoundedCornerShape(12.dp)
                 )
-                .padding(horizontal = 12.dp, vertical = if (compact) 9.dp else 11.dp),
+                .padding(horizontal = 12.dp, vertical = if (compact) 10.dp else 11.dp),
             contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart
         ) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = singleLine,
-                maxLines = maxLines,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-                visualTransformation = visualTransformation,
-                textStyle = TextStyle(
-                    fontSize = 14.sp,
-                    lineHeight = if (compact) 18.sp else TextUnit.Unspecified,
-                    color = MaterialTheme.colorScheme.onSurface
-                ),
-                cursorBrush = SolidColor(Color(AppPalette.PRIMARY)),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top
+            ) {
+                Box(Modifier.weight(1f)) {
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        singleLine = singleLine,
+                        maxLines = maxLines,
+                        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                        visualTransformation = visualTransformation,
+                        textStyle = TextStyle(
+                            fontSize = 14.sp,
+                            lineHeight = if (compact) 18.sp else TextUnit.Unspecified,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(Color(AppPalette.PRIMARY)),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            if (value.isEmpty() && placeholder.isNotBlank()) {
+                                Text(
+                                    placeholder,
+                                    fontSize = 14.sp,
+                                    lineHeight = if (compact) 18.sp else TextUnit.Unspecified,
+                                    color = Color(AppPalette.OUTLINE),
+                                    maxLines = if (singleLine) 1 else maxLines,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            inner()
+                        }
+                    )
+                }
+                if (suffix.isNotBlank()) {
+                    Text(
+                        suffix,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
+            }
         }
         if (error != null || hint.isNotBlank()) {
             Text(
