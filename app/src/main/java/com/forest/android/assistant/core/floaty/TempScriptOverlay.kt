@@ -2178,7 +2178,6 @@ object TempScriptOverlay {
         private var pickUndoView: View? = null
         private var pickClearView: View? = null
         private var pickRunView: View? = null
-        private var manualStatusView: TextView? = null
         private var manualRunView: View? = null
         private var runningRoundView: TextView? = null
         private var runningStatusView: TextView? = null
@@ -2403,8 +2402,8 @@ object TempScriptOverlay {
             if (st == TempScriptState.RUNNING && renderedState == TempScriptState.RUNNING && renderedLoopMode == loop) {
                 val n = TempScriptOverlay.points.size
                 val active = TempScriptOverlay.activeIndex.coerceAtLeast(0)
-                runningRoundView?.text = "[第${TempScriptOverlay.round}轮]"
-                runningStatusView?.text = "执行 ${active + 1}/$n"
+                runningRoundView?.text = "#${TempScriptOverlay.round}"
+                runningStatusView?.text = "${active + 1}/$n"
                 post { TempScriptOverlay.clampBarPosition() }
                 return
             }
@@ -2417,12 +2416,9 @@ object TempScriptOverlay {
                 return
             }
             if (st == TempScriptState.MANUAL && renderedState == TempScriptState.MANUAL) {
-                val n = TempScriptOverlay.points.size
-                val hasPoints = n > 0
-                manualStatusView?.text = if (hasPoints) "手动·${n}点" else "手动"
+                val hasPoints = TempScriptOverlay.points.isNotEmpty()
                 manualRunView?.isEnabled = hasPoints
                 manualRunView?.alpha = if (hasPoints) 1f else 0.35f
-                post { TempScriptOverlay.clampBarPosition() }
                 return
             }
             clearPressedStates()
@@ -2433,7 +2429,6 @@ object TempScriptOverlay {
             pickUndoView = null
             pickClearView = null
             pickRunView = null
-            manualStatusView = null
             manualRunView = null
             runningRoundView = null
             runningStatusView = null
@@ -2474,17 +2469,20 @@ object TempScriptOverlay {
             )
         }
 
-        private fun barButton(
-            text: String,
-            bg: Int,
-            fg: Int,
+        /** 底栏图标按钮：统一纯图标外观，保留无障碍描述与禁用态。 */
+        private fun iconButton(
+            iconRes: Int,
+            description: String,
             enabled: Boolean,
-            description: String = text,
-            padHDp: Int = 6
-        ): TextView = label(text, 10f, fg, true).apply {
-            gravity = Gravity.CENTER
-            minimumHeight = dp(TS_BAR_BTN_HEIGHT_DP)
-            setPadding(dp(padHDp), 0, dp(padHDp), 0)
+            bg: Int = TS_BAR_INVERSE_BTN_BG,
+            tint: Int = AppPalette.ON_PRIMARY,
+            padHDp: Int = 4,
+            padVDp: Int = 3
+        ): ImageView = ImageView(context).apply {
+            setImageResource(iconRes)
+            setColorFilter(tint)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(padHDp), dp(padVDp), dp(padHDp), dp(padVDp))
             background = barTouchBackground(tsRounded(bg, TS_BAR_BTN_RADIUS_DP, d))
             contentDescription = description
             // 点击统一由外层胶囊状态机判定：子视图不可点击/聚焦，防止从按钮起手拖动误触发。
@@ -2494,51 +2492,27 @@ object TempScriptOverlay {
             alpha = if (enabled) 1f else 0.35f
         }
 
-        /** 底栏图标按钮：深色半透明底座，保留无障碍描述与禁用态。 */
-        private fun iconButton(
-            iconRes: Int?,
-            fallbackText: String?,
-            description: String,
-            enabled: Boolean
-        ): View {
-            val view: View = if (iconRes != null) {
-                ImageView(context).apply {
-                    setImageResource(iconRes)
-                    setColorFilter(AppPalette.ON_PRIMARY)
-                    scaleType = ImageView.ScaleType.CENTER_INSIDE
-                    setPadding(dp(4), dp(4), dp(4), dp(4))
-                    background = barTouchBackground(tsRounded(TS_BAR_INVERSE_BTN_BG, TS_BAR_BTN_RADIUS_DP, d))
-                    contentDescription = description
-                    isClickable = false
-                    isFocusable = false
-                }
-            } else {
-                label(fallbackText ?: "×", 13f, AppPalette.ON_PRIMARY, true).apply {
-                    gravity = Gravity.CENTER
-                    background = barTouchBackground(tsRounded(TS_BAR_INVERSE_BTN_BG, TS_BAR_BTN_RADIUS_DP, d))
-                    contentDescription = description
-                    isClickable = false
-                    isFocusable = false
-                }
-            }
-            view.isEnabled = enabled
-            view.alpha = if (enabled) 1f else 0.35f
-            return view
-        }
-
         private fun renderPick() {
             val hasPoints = TempScriptOverlay.points.isNotEmpty()
             addStatusDot(AppPalette.INVERSE_ACCENT)
-            val manual = barButton("手动", TS_BAR_INVERSE_BTN_BG, AppPalette.ON_PRIMARY, true, "进入手动模式", padHDp = 6)
-            val undo = iconButton(R.drawable.ic_temp_undo, null, "撤销最后一点", hasPoints)
-            val clear = iconButton(R.drawable.ic_temp_trash, null, "清空全部坐标", hasPoints)
-            val exit = iconButton(null, "×", "退出临时脚本", true)
-            val run = barButton("执行", AppPalette.PRIMARY, AppPalette.ON_PRIMARY, hasPoints, "执行临时脚本", padHDp = 7)
-            addView(manual, LayoutParams(LayoutParams.WRAP_CONTENT, dp(TS_BAR_BTN_HEIGHT_DP)))
+            val manual = iconButton(R.drawable.ic_temp_manual, "进入手动模式", true)
+            val undo = iconButton(R.drawable.ic_temp_undo, "撤销最后一点", hasPoints)
+            val clear = iconButton(R.drawable.ic_temp_trash, "清空全部坐标", hasPoints)
+            val exit = iconButton(R.drawable.ic_temp_close, "退出临时脚本", true)
+            val run = iconButton(
+                R.drawable.ic_play,
+                "执行临时脚本",
+                hasPoints,
+                bg = AppPalette.PRIMARY,
+                tint = AppPalette.ON_PRIMARY,
+                padHDp = 6,
+                padVDp = 3
+            )
+            addView(manual, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)))
             addView(undo, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
             addView(clear, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
             addView(exit, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
-            addView(run, LayoutParams(LayoutParams.WRAP_CONTENT, dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
+            addView(run, LayoutParams(dp(28), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
             pickUndoView = undo
             pickClearView = clear
             pickRunView = run
@@ -2551,20 +2525,23 @@ object TempScriptOverlay {
             )
         }
 
-        @SuppressLint("SetTextI18n")
         private fun renderManual() {
-            val n = TempScriptOverlay.points.size
-            val hasPoints = n > 0
+            val hasPoints = TempScriptOverlay.points.isNotEmpty()
             addStatusDot(TS_BAR_MANUAL_DOT)
-            val status = label(if (hasPoints) "手动·${n}点" else "手动", 10.5f, AppPalette.INVERSE_ACCENT, true)
-            val pick = barButton("定点", TS_BAR_INVERSE_BTN_BG, AppPalette.ON_PRIMARY, true, "返回定点模式", padHDp = 6)
-            val exit = iconButton(null, "×", "退出临时脚本", true)
-            val run = barButton("执行", AppPalette.PRIMARY, AppPalette.ON_PRIMARY, hasPoints, "执行临时脚本", padHDp = 7)
-            addView(status, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-            addView(pick, LayoutParams(LayoutParams.WRAP_CONTENT, dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
+            val pick = iconButton(R.drawable.ic_tool_point, "返回定点模式", true)
+            val exit = iconButton(R.drawable.ic_temp_close, "退出临时脚本", true)
+            val run = iconButton(
+                R.drawable.ic_play,
+                "执行临时脚本",
+                hasPoints,
+                bg = AppPalette.PRIMARY,
+                tint = AppPalette.ON_PRIMARY,
+                padHDp = 6,
+                padVDp = 3
+            )
+            addView(pick, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)))
             addView(exit, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
-            addView(run, LayoutParams(LayoutParams.WRAP_CONTENT, dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
-            manualStatusView = status
+            addView(run, LayoutParams(dp(28), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
             manualRunView = run
             buttonViews = linkedMapOf(
                 TempBarButton.PICK to pick,
@@ -2579,19 +2556,27 @@ object TempScriptOverlay {
             val active = TempScriptOverlay.activeIndex.coerceAtLeast(0)
             addStatusDot(TS_BAR_ACTIVE_DOT)
             if (TempScriptOverlay.loopMode) {
-                val roundView = label("[第${TempScriptOverlay.round}轮]", 9.5f, AppPalette.INVERSE_SUBTLE, false)
+                val roundView = label("#${TempScriptOverlay.round}", 9.5f, AppPalette.INVERSE_SUBTLE, false)
                 addView(roundView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = dp(4)
                 })
                 runningRoundView = roundView
             }
-            val status = label("执行 ${active + 1}/$n", 11f, AppPalette.ON_PRIMARY, true).apply {
+            val status = label("${active + 1}/$n", 11f, AppPalette.ON_PRIMARY, true).apply {
                 ellipsize = TextUtils.TruncateAt.END
             }
             addView(status, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
             runningStatusView = status
-            val stop = barButton("停止", AppPalette.ERROR, AppPalette.ON_ERROR, true, "停止临时脚本")
-            addView(stop, LayoutParams(LayoutParams.WRAP_CONTENT, dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
+            val stop = iconButton(
+                R.drawable.ic_temp_stop,
+                "停止临时脚本",
+                true,
+                bg = AppPalette.ERROR,
+                tint = AppPalette.ON_ERROR,
+                padHDp = 6,
+                padVDp = 3
+            )
+            addView(stop, LayoutParams(dp(28), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
             buttonViews = linkedMapOf(TempBarButton.STOP to stop)
         }
 
@@ -2600,14 +2585,22 @@ object TempScriptOverlay {
             val n = TempScriptOverlay.points.size
             val secs = String.format(Locale.US, "%.1f", (maxOf(0, (n - 1) * TempScriptOverlay.intervalMs) / 1000.0))
             addStatusDot(TS_BAR_ACTIVE_DOT)
-            val status = label("已完成 ${n}点·${secs}s", 10.5f, AppPalette.ON_PRIMARY, true).apply {
+            val status = label("✓ $n·${secs}s", 10.5f, AppPalette.ON_PRIMARY, true).apply {
                 ellipsize = TextUtils.TruncateAt.END
             }
             addView(status, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-            val exit = iconButton(null, "×", "退出临时脚本", true)
+            val exit = iconButton(R.drawable.ic_temp_close, "退出临时脚本", true)
             addView(exit, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
-            val again = barButton("再执行", AppPalette.PRIMARY, AppPalette.ON_PRIMARY, true, "再执行一次", padHDp = 7)
-            addView(again, LayoutParams(LayoutParams.WRAP_CONTENT, dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
+            val again = iconButton(
+                R.drawable.ic_temp_replay,
+                "再执行一次",
+                true,
+                bg = AppPalette.PRIMARY,
+                tint = AppPalette.ON_PRIMARY,
+                padHDp = 6,
+                padVDp = 3
+            )
+            addView(again, LayoutParams(dp(28), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
             buttonViews = linkedMapOf(
                 TempBarButton.EXIT to exit,
                 TempBarButton.RUN_AGAIN to again
