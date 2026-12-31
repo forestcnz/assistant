@@ -277,4 +277,48 @@ class TempScriptLogicTest {
             )
         }
     }
+
+    @Test
+    fun interactiveBarKeepsFixedLayoutAndDisablesEditButtonsInManualMode() {
+        assertEquals(
+            TempBarInteractiveState(
+                modeButton = TempBarButton.MANUAL,
+                undoEnabled = false,
+                clearEnabled = false,
+                exitEnabled = true,
+                runEnabled = false
+            ),
+            computeInteractiveBarState(TempScriptState.PICK, pointCount = 0)
+        )
+        assertEquals(
+            TempBarInteractiveState(
+                modeButton = TempBarButton.MANUAL,
+                undoEnabled = true,
+                clearEnabled = true,
+                exitEnabled = true,
+                runEnabled = true
+            ),
+            computeInteractiveBarState(TempScriptState.PICK, pointCount = 3)
+        )
+        assertEquals(
+            TempBarInteractiveState(
+                modeButton = TempBarButton.PICK,
+                undoEnabled = false,
+                clearEnabled = false,
+                exitEnabled = true,
+                runEnabled = false
+            ),
+            computeInteractiveBarState(TempScriptState.MANUAL, pointCount = 0)
+        )
+        assertEquals(
+            TempBarInteractiveState(
+                modeButton = TempBarButton.PICK,
+                undoEnabled = false,
+                clearEnabled = false,
+                exitEnabled = true,
+                runEnabled = true
+            ),
+            computeInteractiveBarState(TempScriptState.MANUAL, pointCount = 3)
+        )
+    }
 }

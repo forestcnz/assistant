@@ -137,6 +137,31 @@ internal fun stateAfterStop(resumeManualAfterStop: Boolean): TempScriptState =
 /** 临时脚本悬浮条可触发的按钮类型。 */
 internal enum class TempBarButton { NONE, MANUAL, PICK, UNDO, CLEAR, EXIT, RUN, STOP, RUN_AGAIN }
 
+/** 定点/手动模式共用 5 键固定宽度布局：仅首键图标切换，手动模式下回退与删除置灰不可用。 */
+internal data class TempBarInteractiveState(
+    val modeButton: TempBarButton,
+    val undoEnabled: Boolean,
+    val clearEnabled: Boolean,
+    val exitEnabled: Boolean,
+    val runEnabled: Boolean
+)
+
+internal fun computeInteractiveBarState(
+    state: TempScriptState,
+    pointCount: Int
+): TempBarInteractiveState {
+    val isManual = state == TempScriptState.MANUAL
+    val hasPoints = pointCount > 0
+    val canEdit = state == TempScriptState.PICK && hasPoints
+    return TempBarInteractiveState(
+        modeButton = if (isManual) TempBarButton.PICK else TempBarButton.MANUAL,
+        undoEnabled = canEdit,
+        clearEnabled = canEdit,
+        exitEnabled = true,
+        runEnabled = hasPoints
+    )
+}
+
 /** 临时脚本悬浮条拖动判定结果。 */
 internal data class TempBarMoveResult(val dragging: Boolean, val dx: Int, val dy: Int)
 
@@ -2175,12 +2200,17 @@ object TempScriptOverlay {
         private var renderedLoopMode: Boolean? = null
         private var buttonViews: Map<TempBarButton, View> = emptyMap()
 
-        private var pickUndoView: View? = null
-        private var pickClearView: View? = null
-        private var pickRunView: View? = null
-        private var manualRunView: View? = null
+        private var interactiveDotView: View? = null
+        private var interactiveModeView: ImageView? = null
+        private var interactiveUndoView: ImageView? = null
+        private var interactiveClearView: ImageView? = null
+        private var interactiveExitView: ImageView? = null
+        private var interactiveRunView: ImageView? = null
         private var runningRoundView: TextView? = null
         private var runningStatusView: TextView? = null
+
+        private fun isInteractiveState(st: TempScriptState?): Boolean =
+            st == TempScriptState.PICK || st == TempScriptState.MANUAL
 
         private fun setOverlayTouch(active: Boolean) {
             if (overlayTouchMarked == active) return
@@ -2407,18 +2437,15 @@ object TempScriptOverlay {
                 post { TempScriptOverlay.clampBarPosition() }
                 return
             }
-            if (st == TempScriptState.PICK && renderedState == TempScriptState.PICK) {
-                val hasPoints = TempScriptOverlay.points.isNotEmpty()
-                listOf(pickUndoView, pickClearView, pickRunView).forEach { view ->
-                    view?.isEnabled = hasPoints
-                    view?.alpha = if (hasPoints) 1f else 0.35f
+            if (isInteractiveState(st) && isInteractiveState(renderedState)) {
+                if (st != renderedState) {
+                    clearPressedStates()
+                    downButtonView = null
+                    touchTracker.clearButtonCandidate()
                 }
-                return
-            }
-            if (st == TempScriptState.MANUAL && renderedState == TempScriptState.MANUAL) {
-                val hasPoints = TempScriptOverlay.points.isNotEmpty()
-                manualRunView?.isEnabled = hasPoints
-                manualRunView?.alpha = if (hasPoints) 1f else 0.35f
+                applyInteractiveState(st)
+                renderedState = st
+                renderedLoopMode = loop
                 return
             }
             clearPressedStates()
@@ -2426,15 +2453,16 @@ object TempScriptOverlay {
             touchTracker.clearButtonCandidate()
             removeAllViews()
             buttonViews = emptyMap()
-            pickUndoView = null
-            pickClearView = null
-            pickRunView = null
-            manualRunView = null
+            interactiveDotView = null
+            interactiveModeView = null
+            interactiveUndoView = null
+            interactiveClearView = null
+            interactiveExitView = null
+            interactiveRunView = null
             runningRoundView = null
             runningStatusView = null
             when (st) {
-                TempScriptState.PICK -> renderPick()
-                TempScriptState.MANUAL -> renderManual()
+                TempScriptState.PICK, TempScriptState.MANUAL -> renderInteractive(st)
                 TempScriptState.RUNNING -> renderRunning()
                 TempScriptState.DONE -> renderDone()
                 else -> Unit
@@ -2459,15 +2487,13 @@ object TempScriptOverlay {
                 if (bold) typeface = Typeface.DEFAULT_BOLD
             }
 
-        private fun addStatusDot(color: Int) {
-            addView(
-                View(context).apply {
-                    background = tsRounded(color, 3f, d)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                },
-                LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(5) }
-            )
-        }
+        private fun addStatusDot(color: Int): View =
+            View(context).apply {
+                background = tsRounded(color, 3f, d)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }.also { dot ->
+                addView(dot, LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(5) })
+            }
 
         /** 底栏图标按钮：统一纯图标外观，保留无障碍描述与禁用态。 */
         private fun iconButton(
@@ -2492,62 +2518,72 @@ object TempScriptOverlay {
             alpha = if (enabled) 1f else 0.35f
         }
 
-        private fun renderPick() {
-            val hasPoints = TempScriptOverlay.points.isNotEmpty()
-            addStatusDot(AppPalette.INVERSE_ACCENT)
-            val manual = iconButton(R.drawable.ic_temp_manual, "进入手动模式", true)
-            val undo = iconButton(R.drawable.ic_temp_undo, "撤销最后一点", hasPoints)
-            val clear = iconButton(R.drawable.ic_temp_trash, "清空全部坐标", hasPoints)
-            val exit = iconButton(R.drawable.ic_temp_close, "退出临时脚本", true)
-            val run = iconButton(
+        /** 定点/手动模式共用固定 5 键宽度，切换时只原地更新首键图标与回退/删除可用态。 */
+        private fun renderInteractive(st: TempScriptState) {
+            interactiveDotView = addStatusDot(AppPalette.INVERSE_ACCENT)
+            interactiveModeView = iconButton(R.drawable.ic_temp_manual, "进入手动模式", true).also {
+                addView(it, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)))
+            }
+            interactiveUndoView = iconButton(R.drawable.ic_temp_undo, "撤销最后一点", false).also {
+                addView(it, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
+            }
+            interactiveClearView = iconButton(R.drawable.ic_temp_trash, "清空全部坐标", false).also {
+                addView(it, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
+            }
+            interactiveExitView = iconButton(R.drawable.ic_temp_close, "退出临时脚本", true).also {
+                addView(it, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
+            }
+            interactiveRunView = iconButton(
                 R.drawable.ic_play,
                 "执行临时脚本",
-                hasPoints,
+                false,
                 bg = AppPalette.PRIMARY,
                 tint = AppPalette.ON_PRIMARY,
                 padHDp = 6,
                 padVDp = 3
-            )
-            addView(manual, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)))
-            addView(undo, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
-            addView(clear, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
-            addView(exit, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
-            addView(run, LayoutParams(dp(28), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
-            pickUndoView = undo
-            pickClearView = clear
-            pickRunView = run
-            buttonViews = linkedMapOf(
-                TempBarButton.MANUAL to manual,
-                TempBarButton.UNDO to undo,
-                TempBarButton.CLEAR to clear,
-                TempBarButton.EXIT to exit,
-                TempBarButton.RUN to run
-            )
+            ).also {
+                addView(it, LayoutParams(dp(28), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
+            }
+            applyInteractiveState(st)
         }
 
-        private fun renderManual() {
-            val hasPoints = TempScriptOverlay.points.isNotEmpty()
-            addStatusDot(TS_BAR_MANUAL_DOT)
-            val pick = iconButton(R.drawable.ic_tool_point, "返回定点模式", true)
-            val exit = iconButton(R.drawable.ic_temp_close, "退出临时脚本", true)
-            val run = iconButton(
-                R.drawable.ic_play,
-                "执行临时脚本",
-                hasPoints,
-                bg = AppPalette.PRIMARY,
-                tint = AppPalette.ON_PRIMARY,
-                padHDp = 6,
-                padVDp = 3
+        private fun applyInteractiveState(st: TempScriptState) {
+            val ui = computeInteractiveBarState(st, TempScriptOverlay.points.size)
+            val isManual = st == TempScriptState.MANUAL
+            interactiveDotView?.background = tsRounded(
+                if (isManual) TS_BAR_MANUAL_DOT else AppPalette.INVERSE_ACCENT,
+                3f,
+                d
             )
-            addView(pick, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)))
-            addView(exit, LayoutParams(dp(24), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(4) })
-            addView(run, LayoutParams(dp(28), dp(TS_BAR_BTN_HEIGHT_DP)).apply { marginStart = dp(5) })
-            manualRunView = run
-            buttonViews = linkedMapOf(
-                TempBarButton.PICK to pick,
-                TempBarButton.EXIT to exit,
-                TempBarButton.RUN to run
-            )
+            interactiveModeView?.apply {
+                setImageResource(if (isManual) R.drawable.ic_tool_point else R.drawable.ic_temp_manual)
+                contentDescription = if (isManual) "返回定点模式" else "进入手动模式"
+            }
+            interactiveUndoView?.apply {
+                isEnabled = ui.undoEnabled
+                alpha = if (ui.undoEnabled) 1f else 0.35f
+            }
+            interactiveClearView?.apply {
+                isEnabled = ui.clearEnabled
+                alpha = if (ui.clearEnabled) 1f else 0.35f
+            }
+            interactiveExitView?.apply {
+                isEnabled = ui.exitEnabled
+                alpha = if (ui.exitEnabled) 1f else 0.35f
+            }
+            interactiveRunView?.apply {
+                isEnabled = ui.runEnabled
+                alpha = if (ui.runEnabled) 1f else 0.35f
+            }
+            buttonViews = linkedMapOf<TempBarButton, View>().apply {
+                interactiveModeView?.let { put(ui.modeButton, it) }
+                if (!isManual) {
+                    interactiveUndoView?.let { put(TempBarButton.UNDO, it) }
+                    interactiveClearView?.let { put(TempBarButton.CLEAR, it) }
+                }
+                interactiveExitView?.let { put(TempBarButton.EXIT, it) }
+                interactiveRunView?.let { put(TempBarButton.RUN, it) }
+            }
         }
 
         @SuppressLint("SetTextI18n")
